@@ -1,0 +1,467 @@
+# lazy-apt — Especificación de evolución
+
+Estado: planificación acordada
+Ámbito: gestor TUI de paquetes instalados para APT, Snap y Flatpak
+Directorio del proyecto: este repositorio
+
+---
+
+## 1. Objetivo
+
+Convertir lazy-apt en una TUI capaz de gestionar los paquetes **ya instalados** en
+APT, Snap y Flatpak, manteniendo el estilo de herramientas como lazydocker o lazygit.
+
+La aplicación no será un buscador de catálogos remotos ni un instalador de paquetes
+nuevos. Su función será consultar, detallar, actualizar, eliminar y purgar o borrar
+datos de los paquetes presentes en el sistema.
+
+---
+
+## 2. Decisiones cerradas
+
+| Tema | Decisión |
+|---|---|
+| Gestores soportados | APT, Snap y Flatpak |
+| Alcance Flatpak | Solo instalaciones de sistema |
+| Catálogo | Solo paquetes instalados localmente |
+| Búsqueda | Solo sobre paquetes instalados |
+| Búsqueda remota | Eliminada |
+| Listado de disponibles | Eliminado |
+| Instalar paquetes nuevos | Eliminado de la aplicación |
+| Paginación | Páginas explícitas con página actual y total |
+| Ejecución de operaciones | Ventana dedicada dentro de la TUI con PTY |
+| Primera fase | Base multi-gestor y APT adaptado a “solo instalados” |
+| Interfaz | Paneles, foco, búsqueda, filtros y modales ya existentes |
+
+---
+
+## 3. Funcionalidades definitivas
+
+### Listado
+
+- Mostrar únicamente paquetes instalados de APT, Snap y Flatpak.
+- Indicar el gestor de origen de cada paquete.
+- Ordenar de forma estable por nombre y gestor.
+- Paginar el resultado con un tamaño de página fijo.
+- Mostrar total de paquetes y página actual.
+
+### Búsqueda
+
+- Buscar por nombre y descripción corta.
+- Solo dentro de los paquetes instalados.
+- Sin consultas a tiendas o repositorios remotos.
+- Resultados paginados.
+
+### Filtros
+
+- Por gestor: todos, APT, Snap, Flatpak.
+- Por estado: instalado, actualizable.
+- Por metadatos propios del gestor cuando existan:
+  - APT: sección, prioridad.
+  - Snap: canal, revisión, editor.
+  - Flatpak: remoto, rama, runtime.
+- Los filtros se editan en borrador y se aplican con `Enter`.
+
+### Detalle
+
+Cada paquete mostrará, según disponibilidad:
+
+- nombre e identificador;
+- gestor de origen;
+- versión instalada;
+- versión candidata o disponible;
+- estado: instalado o actualizable;
+- tamaño;
+- resumen;
+- descripción;
+- dependencias o runtimes;
+- metadatos específicos del gestor;
+- avisos de riesgo.
+
+Si no existe descripción, se mostrará “Sin descripción disponible”.
+
+### Operaciones
+
+| Operación | APT | Snap | Flatpak |
+|---|---|---|---|
+| Actualizar paquete | `apt-get install --only-upgrade` | `snap refresh` | `flatpak update` |
+| Eliminar | `apt-get remove` | `snap remove` | `flatpak uninstall` |
+| Purgar / borrar datos | `apt-get purge` | `snap remove --purge` | `flatpak uninstall --delete-data` |
+| Refrescar metadatos | según adaptador APT | según adaptador Snap | según adaptador Flatpak |
+
+Notas:
+
+- “Purgar” no tiene el mismo significado en los tres gestores. La interfaz debe
+  mostrar la etiqueta adecuada: “purgar” en APT, “eliminar sin snapshot” en Snap y
+  “desinstalar y borrar datos” en Flatpak.
+- No existirá la operación de instalar paquetes nuevos.
+- Las operaciones se confirman siempre en la TUI.
+- Los paquetes críticos se bloquean o requieren confirmación reforzada.
+
+---
+
+## 4. Seguridad y riesgo
+
+Cada gestor aporta sus propias reglas de riesgo.
+
+### APT
+
+- `Essential` o `Protected` → operación bloqueada.
+- Prioridad `required` o `important` → confirmación escribiendo el nombre.
+- Resto → confirmación normal.
+
+### Snap
+
+- Snaps base o del sistema → bloqueo.
+- Snaps en uso o críticos → advertencia y confirmación reforzada.
+- La lista exacta se definirá en el adaptador y sus tests.
+
+### Flatpak
+
+- Runtimes compartidos y aplicaciones en uso → advertencia.
+- Eliminación de datos → confirmación reforzada.
+
+### Reglas comunes
+
+- Siempre se comprueba que el gestor no tenga otra operación en curso.
+- El comando exacto se muestra antes de ejecutar.
+- Las eliminaciones indirectas por dependencias ya no se detectan mediante
+  simulación; se documentará como limitación.
+- No se permite cancelar una operación una vez que el gestor ha comenzado a
+  modificar paquetes.
+
+---
+
+## 5. Arquitectura propuesta
+
+### Capas
+
+```text
+cmd/lazy-apt/main.go
+        │
+        ├── domain: tipos comunes
+        ├── managers: adaptadores APT, Snap y Flatpak
+        ├── service: catálogo agregado, búsqueda, filtros y operaciones
+        └── tui: estado, eventos y renderizado
+```
+
+### Dominio común
+
+Sustituir el modelo específico de APT por uno común:
+
+```text
+Source        apt | snap | flatpak
+Package
+  ID                  identificador dentro del gestor
+  Name                nombre visible
+  Source              gestor
+  InstalledVersion
+  CandidateVersion
+  Status              instalado | actualizable
+  Summary
+  Description
+  Size
+  Details             metadatos ordenados para la vista
+  Dependencies
+  RiskFlags
+  Capabilities
+Operation
+  upgrade | remove | purge | refresh
+```
+
+`Operation` deja de incluir `install`.
+
+### Interfaz de gestor
+
+Cada gestor implementa un contrato común:
+
+```text
+Manager
+  Source()
+  Available()
+  ListInstalled()
+  Detail(id)
+  Supports(operation)
+  Risk(package, operation)
+  Prepare(operation, id)
+  Start(operation, id) → Process
+```
+
+`service` agrega los resultados y resuelve el gestor a partir de `Package.Source`.
+La TUI no ejecuta comandos ni conoce las particularidades de APT, Snap o Flatpak.
+
+### Adaptadores
+
+```text
+internal/apt/       catálogo, detalle, operaciones y riesgo APT
+internal/snap/      catálogo, detalle, operaciones y riesgo Snap
+internal/flatpak/   catálogo, detalle, operaciones y riesgo Flatpak
+```
+
+Se mantiene la inyección de dependencias actual: los adaptadores reciben un
+ejecutor de comandos que puede sustituirse en tests.
+
+### Gestión de errores parciales
+
+Si un gestor no está instalado o falla:
+
+- la aplicación sigue funcionando con los demás;
+- se muestra un aviso en la cabecera o en el footer;
+- el filtro del gestor afectado indica “no disponible”;
+- no se bloquea el arranque completo.
+
+---
+
+## 6. Catálogo e índice
+
+### Carga
+
+- APT: `dpkg-query` para instalados y `apt list --upgradable` para actualizables.
+- Snap: `snap list` y metadatos locales disponibles.
+- Flatpak: `flatpak list --system` y `flatpak info --system` para el detalle.
+
+No se usa `apt-cache dumpavail` para listar disponibles.
+
+### Índice en memoria
+
+Al cargar el catálogo se construye una sola vez:
+
+- lista ordenada de paquetes;
+- texto de búsqueda normalizado;
+- contadores por gestor y estado;
+- valores únicos para filtros.
+
+Las consultas posteriores no deben recorrer ni ordenar toda la lista en cada
+pulsación.
+
+### Paginación
+
+- Tamaño de página constante y configurable en código.
+- Resultado de consulta:
+
+```text
+Page
+  Items       paquetes de la página actual
+  Total       total de coincidencias
+  Page        página actual
+  PageSize
+  TotalPages
+```
+
+- Navegación con teclas de página.
+- Indicador visible: “Página 1/12 · 113 paquetes”.
+- Los filtros y la búsqueda reinician la página a 1.
+
+---
+
+## 7. Ventana de operación
+
+Sustituir la suspensión de la TUI por una vista dedicada dentro de la aplicación.
+
+### Contenido
+
+- gestor y paquete;
+- operación y comando exacto;
+- fase actual;
+- barra de progreso determinada o indeterminada;
+- log desplazable;
+- duración;
+- resultado final: éxito, error y código de salida;
+- acción para volver a la lista.
+
+### Ejecución
+
+- Proceso hijo con pseudo-terminal (PTY).
+- Lectura en streaming de la salida.
+- Eventos comunes enviados a la TUI:
+  - `line`;
+  - `phase`;
+  - `progress`;
+  - `finished`.
+- Cada adaptador traduce la salida de su gestor a esos eventos.
+- Si el gestor no ofrece porcentaje fiable, se muestra barra indeterminada y fase.
+
+### PTY y `sudo`
+
+- El PTY conserva la posibilidad de que `sudo` pida contraseña y de que APT abra
+  preguntas interactivas.
+- Se eliminan secuencias de control no deseadas antes de mostrar el log.
+- El tamaño del log se limita en memoria para evitar crecimiento indefinido.
+- La cancelación solo se permite antes de la fase de modificación real.
+
+---
+
+## 8. Descripciones y detalle
+
+Problemas actuales:
+
+- El detalle APT sobrescribe una descripción válida con un campo vacío.
+- Solo se lee la primera entrada de `apt-cache show`.
+- La UI deja la sección en blanco cuando no hay descripción.
+
+Correcciones:
+
+- No sobrescribir campos con valores vacíos.
+- Elegir la entrada correspondiente a la versión candidata cuando sea posible.
+- Usar `ShortDescription` como fallback.
+- Consultar metadatos locales del gestor antes de darse por vacío.
+- Mostrar “Sin descripción disponible” en la UI.
+- Añadir tests con paquetes sin descripción.
+
+Caveat Snap: si `snap info` requiere red para obtener descripción, se usará solo
+para el detalle bajo demanda o se mostrará el fallback local. Esta decisión se
+validará durante la implementación del adaptador.
+
+---
+
+## 9. Interfaz de usuario
+
+### Vista principal
+
+- Cabecera con total, instalados y actualizables.
+- Panel de lista:
+  - buscador;
+  - filtros activos;
+  - filas con indicador de gestor, estado, nombre, versión y delta;
+  - paginación.
+- Panel de detalle.
+- Footer contextual.
+- Foco de panel con `Tab`.
+
+### Filtro por gestor
+
+- Todos.
+- APT.
+- Snap.
+- Flatpak.
+
+Los gestores no disponibles aparecen deshabilitados o marcados.
+
+### Teclas
+
+| Tecla | Acción |
+|---|---|
+| `/` | Buscar |
+| `Ctrl+U` | Limpiar búsqueda |
+| `f` | Filtros |
+| `Tab` | Alternar foco lista/detalle |
+| Flechas, `j/k` | Navegar o desplazar |
+| `PgUp/PgDn` | Página o desplazamiento |
+| `Home/End` | Inicio/fin |
+| `u` | Actualizar paquete |
+| `d` | Eliminar |
+| `p` | Purgar o borrar datos |
+| `r` | Refrescar metadatos |
+| `?` / `h` | Ayuda |
+| `q` / `Ctrl+C` | Salir |
+
+La tecla `i` y toda referencia a instalar deben eliminarse.
+
+---
+
+## 10. Fases de implementación
+
+### Fase 1 — Base multi-gestor
+
+- Modelo común.
+- Interfaz `Manager`.
+- Adaptador APT migrado a “solo instalados”.
+- Eliminación de `install`.
+- Tests de regresión.
+- La UI puede seguir mostrando solo APT.
+
+### Fase 2 — Snap y Flatpak
+
+- Adaptadores de catálogo, detalle, operaciones y riesgo.
+- Filtro por gestor.
+- Manejo de gestores no disponibles.
+- Tests con salidas reales de ejemplo.
+
+### Fase 3 — Paginación y rendimiento
+
+- Índice y contadores.
+- Consulta paginada.
+- Eliminación de recorridos completos por render.
+- Benchmarks con catálogos grandes.
+
+### Fase 4 — Ventana de operación
+
+- PTY.
+- Eventos de progreso.
+- Log y resultado.
+- Integración con las confirmaciones actuales.
+- Tests de máquina de estados.
+
+### Fase 5 — Descripciones y pulido
+
+- Fallback de descripciones por gestor.
+- Textos de detalle y etiquetas específicas.
+- Ayuda, README y documentación.
+
+---
+
+## 11. Criterios de aceptación
+
+1. La lista muestra únicamente paquetes instalados.
+2. No existe búsqueda remota ni listado de disponibles.
+3. No existe la acción de instalar.
+4. APT, Snap y Flatpak aparecen como fuentes diferenciadas.
+5. La búsqueda y los filtros funcionan sobre los instalados.
+6. La paginación muestra total y página actual.
+7. Las operaciones se ejecutan en una ventana dedicada sin suspender la TUI.
+8. La ventana muestra progreso, log y resultado.
+9. Los paquetes críticos se bloquean o requieren confirmación reforzada.
+10. Los paquetes sin descripción muestran un texto alternativo.
+11. Si un gestor no está disponible, la aplicación sigue funcionando.
+12. Los tests y benchmarks pasan.
+
+---
+
+## 12. Verificación
+
+```sh
+gofmt -w cmd internal
+go test ./...
+go vet ./...
+```
+
+Verificación manual:
+
+- arranque con los tres gestores disponibles;
+- arranque con un gestor ausente;
+- búsqueda y filtros;
+- paginación;
+- detalle de APT, Snap y Flatpak;
+- operación normal y cancelación;
+- bloqueo de paquete crítico;
+- ventana de operación con PTY;
+- terminal estrecho y redimensionado.
+
+No se ejecutarán operaciones destructivas reales durante la verificación.
+
+---
+
+## 13. Fuera de alcance
+
+- Instalar paquetes nuevos.
+- Buscar en catálogos remotos.
+- Listar paquetes disponibles no instalados.
+- Flatpak por usuario.
+- Actualización masiva de todos los paquetes.
+- `autoremove`, `clean` o `apt-mark hold`.
+- Edición de repositorios o fuentes.
+- Soporte para otras distribuciones o gestores.
+
+---
+
+## 14. Riesgos conocidos
+
+| Riesgo | Mitigación |
+|---|---|
+| Diferencias de acciones entre gestores | Capacidades por gestor y etiquetas específicas |
+| Snap sin descripción local | Fallback y verificación durante el adaptador |
+| `sudo` y preguntas interactivas | PTY completo |
+| Salidas y progresos heterogéneos | Eventos comunes y barra indeterminada cuando sea necesario |
+| Complejidad del modelo común | Fase 1 aislada y tests de regresión |
+| Rendimiento con catálogos grandes | Índice, caché y paginación |
+| Reglas de riesgo distintas | Evaluación delegada a cada adaptador |
