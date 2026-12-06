@@ -1,0 +1,677 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"lazy-apt/internal/domain"
+)
+
+type layoutSizes struct {
+	stacked      bool
+	leftWidth    int
+	rightWidth   int
+	listHeight   int
+	detailHeight int
+	footerRows   int
+}
+
+func (m Model) View() string {
+	if m.width <= 0 || m.height <= 0 {
+		return "lazy-apt · iniciando…"
+	}
+	if m.height < 15 {
+		return m.compactView()
+	}
+	if m.modal != "" {
+		return m.modalView()
+	}
+	if m.filtering {
+		return m.filterView()
+	}
+	sizes := m.layout()
+	header := m.headerView(sizes.stacked)
+	var panels string
+	if sizes.stacked {
+		panels = lipgloss.JoinVertical(lipgloss.Left,
+			m.listView(sizes.leftWidth, sizes.listHeight),
+			m.detailView(sizes.rightWidth, sizes.detailHeight),
+		)
+	} else {
+		panels = lipgloss.JoinHorizontal(lipgloss.Top,
+			m.listView(sizes.leftWidth, sizes.listHeight),
+			" ",
+			m.detailView(sizes.rightWidth, sizes.detailHeight),
+		)
+	}
+	rows := []string{header}
+	rows = append(rows, strings.Split(panels, "\n")...)
+	rows = append(rows, m.footerLines(sizes.footerRows)...)
+	return fitScreen(strings.Join(rows, "\n"), m.width, m.height)
+}
+
+func (m Model) layout() layoutSizes {
+	headerRows := 1
+	footerRows := 2
+	if m.height < 15 {
+		footerRows = 1
+	}
+	panelHeight := max(2, m.height-headerRows-footerRows)
+	stacked := m.width < 80
+	if stacked {
+		listHeight := max(6, panelHeight*2/5)
+		if panelHeight-listHeight < 4 {
+			listHeight = max(1, panelHeight/2)
+		}
+		return layoutSizes{
+			stacked:      true,
+			leftWidth:    m.width,
+			rightWidth:   m.width,
+			listHeight:   listHeight,
+			detailHeight: panelHeight - listHeight,
+			footerRows:   footerRows,
+		}
+	}
+	gap := 1
+	usable := m.width - gap
+	leftWidth := usable * 42 / 100
+	leftWidth = max(30, leftWidth)
+	leftWidth = min(leftWidth, usable-30)
+	return layoutSizes{
+		leftWidth:    leftWidth,
+		rightWidth:   usable - leftWidth,
+		listHeight:   panelHeight,
+		detailHeight: panelHeight,
+		footerRows:   footerRows,
+	}
+}
+
+func (m Model) compactView() string {
+	lines := []string{styleTitle("lazy-apt")}
+	if m.loading {
+		lines = append(lines, styleMuted("cargando catálogo…"))
+	} else if len(m.visible) == 0 {
+		lines = append(lines, "Sin paquetes visibles · f filtros · / buscar")
+	} else {
+		pkg := m.selectedPackage()
+		lines = append(lines, trimText(statusGlyph(pkg)+" "+pkg.Name+" · "+versionText(pkg), max(1, m.width)))
+	}
+	lines = append(lines, styleMuted(trimText(m.status, max(1, m.width))))
+	lines = append(lines, styleMuted(trimText(m.keyHintsShort(), max(1, m.width))))
+	return fitScreen(strings.Join(lines, "\n"), m.width, m.height)
+}
+
+func (m Model) headerView(compact bool) string {
+	left := styleTitle("lazy-apt") + styleMuted(" · gestor de paquetes APT")
+	right := "cargando catálogo…"
+	if !m.loading {
+		total, installed, upgradable := m.packageCounts()
+		if m.width < 80 {
+			right = fmt.Sprintf("%s pkg · %s ↑", countText(total), countText(upgradable))
+		} else if m.width < 120 {
+			right = fmt.Sprintf("%s pkg · %s inst · %s ↑", countText(total), countText(installed), countText(upgradable))
+		} else {
+			right = fmt.Sprintf("%s paquetes · %s instalados · %s actualizables", countText(total), countText(installed), countText(upgradable))
+		}
+	}
+	if compact {
+		left = styleTitle("lazy-apt")
+	}
+	return alignLine(left, styleMuted(right), m.width)
+}
+
+func (m Model) footerLines(rows int) []string {
+	state := m.status
+	if state == "" {
+		state = "Listo"
+	}
+	if m.statusTone == toneError {
+		state = styleDanger(state)
+	} else if m.statusTone == toneSuccess {
+		state = lipgloss.NewStyle().Foreground(colors.success).Render(state)
+	} else {
+		state = styleMuted(state)
+	}
+	hints := styleMuted(m.keyHints())
+	if rows == 1 {
+		return []string{trimText(state+" · "+m.keyHintsShort(), m.width)}
+	}
+	return []string{trimText(state, m.width), trimText(hints, m.width)}
+}
+
+func (m Model) keyHints() string {
+	switch {
+	case m.searching:
+		return "Enter/Esc terminar · Ctrl+U limpiar · escribir para buscar"
+	case m.filtering:
+		return "↑/↓ mover · Tab categoría · Enter aplicar · Esc cancelar · c limpiar"
+	case m.modal == "checking":
+		return "Esc cancela la comprobación"
+	case m.modal == "confirm" || m.modal == "confirmName":
+		return "Enter confirma · Esc cancela · PgUp/PgDn desplaza"
+	case m.modal != "":
+		return "Enter confirmar/cerrar · Esc volver · PgUp/PgDn desplazar"
+	case m.focus == focusDetail:
+		if m.width < 120 {
+			return "Tab lista · ↑↓/PgUp/Dn desplazar · Home/End · i/u/d/p/r operaciones · ? ayuda · q salir"
+		}
+		return "Tab lista · ↑/↓ desplazar · PgUp/PgDn página · Home/End · i instalar · u actualizar · d eliminar · p purgar · r índices · ? ayuda · q salir"
+	default:
+		if m.width < 120 {
+			return "Tab detalle · ↑↓/j/k · PgUp/Dn · / buscar · f filtros · i/u/d/p/r operaciones · ? · q salir"
+		}
+		return "Tab detalle · ↑/↓ o j/k mover · PgUp/PgDn · / buscar · f filtros · i instalar · u actualizar · d eliminar · p purgar · r índices · ? ayuda · q salir"
+	}
+}
+
+func (m Model) keyHintsShort() string {
+	if m.searching {
+		return "Enter/Esc terminar · Ctrl+U limpiar"
+	}
+	if m.filtering {
+		return "↑/↓ mover · Enter aplicar · Esc cancelar"
+	}
+	if m.modal != "" {
+		return "Enter continuar · Esc cancelar"
+	}
+	return "Tab foco · / buscar · f filtros · i/u/d/p/r operaciones · ? ayuda · q salir"
+}
+
+func (m Model) listView(width, height int) string {
+	innerWidth := max(1, width-4)
+	innerHeight := max(1, height-2)
+	visibleRows := max(1, innerHeight-3)
+	m = m.withListScroll(visibleRows)
+	start := min(m.listScroll, max(0, len(m.visible)-1))
+	end := min(len(m.visible), start+visibleRows)
+	title := fmt.Sprintf("Paquetes %s/%s", countText(len(m.visible)), countText(len(m.all)))
+	if len(m.visible) > 0 && end > start {
+		title += fmt.Sprintf(" · %d–%d", start+1, end)
+	}
+	lines := []string{m.searchLine(innerWidth), m.filterChipLine(innerWidth)}
+	if len(m.visible) == 0 {
+		if m.loading {
+			lines = append(lines, styleMuted("Esperando catálogo de APT…"))
+		} else if m.catalogFailed {
+			lines = append(lines, styleDanger("Catálogo no disponible · Enter o Ctrl+R reintenta"))
+		} else {
+			lines = append(lines, styleMuted("Sin resultados · limpia búsqueda o filtros con f"))
+		}
+	} else {
+		for i := start; i < end; i++ {
+			lines = append(lines, m.packageRow(m.visible[i], i == m.selected, innerWidth))
+		}
+	}
+	return renderPanel(title, lines, width, height, m.focus == focusList)
+}
+
+func (m Model) withListScroll(rows int) Model {
+	if len(m.visible) == 0 {
+		m.listScroll = 0
+		return m
+	}
+	if m.selected < m.listScroll {
+		m.listScroll = m.selected
+	}
+	if m.selected >= m.listScroll+rows {
+		m.listScroll = m.selected - rows + 1
+	}
+	m.listScroll = max(0, min(m.listScroll, max(0, len(m.visible)-rows)))
+	return m
+}
+
+func (m Model) searchLine(width int) string {
+	value := m.query
+	if m.searching {
+		if value == "" {
+			value = "buscar…"
+		}
+		return trimText(styleTitle("/")+" "+value+styleTitle("▏"), width)
+	}
+	if value == "" {
+		return trimText(styleMuted("/ buscar…"), width)
+	}
+	return trimText("/ "+value, width)
+}
+
+func (m Model) filterChipLine(width int) string {
+	chips := make([]string, 0, 3)
+	if m.filter.Status != "" {
+		chips = append(chips, "estado:"+m.filter.Status)
+	}
+	if m.filter.Section != "" {
+		chips = append(chips, "sección:"+m.filter.Section)
+	}
+	if m.filter.Priority != "" {
+		chips = append(chips, "prioridad:"+m.filter.Priority)
+	}
+	if len(chips) == 0 {
+		return trimText(styleMuted("Sin filtros · f editar"), width)
+	}
+	return trimText(strings.Join(chips, "  ")+"  "+styleMuted("f editar"), width)
+}
+
+func (m Model) packageRow(pkg domain.Package, selected bool, width int) string {
+	marker, label := "○", "disponible"
+	color := colors.muted
+	version := versionText(pkg)
+	switch {
+	case pkg.Upgradable:
+		marker, label, color = "↑", "actualizable", colors.warning
+	case pkg.Installed:
+		marker, label, color = "●", "instalado", colors.success
+	}
+	contentWidth := max(1, width-2)
+	rightWidth := min(32, max(8, contentWidth/2))
+	leftWidth := max(1, contentWidth-rightWidth-1)
+	labelText := ""
+	if width >= 60 {
+		labelText = " " + label
+	}
+	nameWidth := max(1, leftWidth-2-lipgloss.Width(labelText))
+	name := trimText(pkg.Name, nameWidth)
+	left := lipgloss.NewStyle().Foreground(color).Render(marker) + " " + name
+	if labelText != "" {
+		left += " " + styleMuted(label)
+	}
+	right := trimText(version, rightWidth)
+	spaces := max(1, contentWidth-lipgloss.Width(left)-lipgloss.Width(right))
+	row := left + strings.Repeat(" ", spaces) + right
+	if selected {
+		row = lipgloss.NewStyle().Width(contentWidth).Foreground(colors.text).Background(colors.selected).Render(trimText(row, contentWidth))
+		row = lipgloss.NewStyle().Foreground(colors.accent).Render("▌") + " " + row
+	} else {
+		row = "  " + row
+	}
+	return trimText(row, width)
+}
+
+func (m Model) detailView(width, height int) string {
+	pkg := m.selectedPackage()
+	if pkg.Name == "" {
+		return renderPanel("Detalle", []string{styleMuted("Selecciona un paquete de la lista para ver sus detalles.")}, width, height, m.focus == focusDetail)
+	}
+	if m.detail != nil && m.detail.Name == pkg.Name {
+		pkg = *m.detail
+	}
+	title := pkg.Name + " · " + m.packageStatusText(pkg) + m.detailScrollPosition()
+	if m.detailLoading {
+		title += " " + []string{"◐", "◓", "◑", "◒"}[m.spinner]
+	}
+	if pkg.Essential || pkg.Protected {
+		warning := "paquete crítico"
+		if pkg.Essential {
+			warning = "Essential"
+		}
+		if pkg.Protected {
+			warning += " · Protected"
+		}
+		title += " · " + warning
+	}
+	innerWidth := max(1, width-4)
+	lines := m.detailLinesFor(pkg, innerWidth)
+	visible := max(1, height-3)
+	start := min(m.detailScroll, max(0, len(lines)-visible))
+	end := min(len(lines), start+visible)
+	if start > 0 {
+		lines[start] = styleMuted("↑ contenido anterior")
+	}
+	if end < len(lines) && end > start {
+		lines[end-1] = styleMuted("↓ más contenido · PgDn")
+	}
+	return renderPanel(title, lines[start:end], width, height, m.focus == focusDetail)
+}
+
+func (m Model) detailLines() []string {
+	pkg := m.selectedPackage()
+	if m.detail != nil && m.detail.Name == pkg.Name {
+		pkg = *m.detail
+	}
+	return m.detailLinesFor(pkg, m.detailContentWidth())
+}
+
+func (m Model) detailLinesFor(pkg domain.Package, width int) []string {
+	if pkg.Name == "" {
+		return []string{"Selecciona un paquete de la lista para ver sus detalles."}
+	}
+	labelWidth := min(20, max(12, width/3))
+	lines := []string{}
+	addMeta := func(label, value string) {
+		prefix := fmt.Sprintf("%-*s", labelWidth, label)
+		wrapped := wrapText(valueOr(value, "—"), max(1, width-labelWidth))
+		if len(wrapped) == 0 {
+			wrapped = []string{"—"}
+		}
+		lines = append(lines, prefix+wrapped[0])
+		for _, continuation := range wrapped[1:] {
+			lines = append(lines, strings.Repeat(" ", labelWidth)+continuation)
+		}
+	}
+	addMeta("Instalada", pkg.InstalledVersion)
+	addMeta("Candidata", pkg.CandidateVersion)
+	addMeta("Sección", pkg.Section)
+	addMeta("Prioridad", pkg.Priority)
+	size := pkg.Size
+	if size != "" {
+		size += " KiB"
+	}
+	addMeta("Tamaño", size)
+	addMeta("Essential", boolText(pkg.Essential))
+	addMeta("Protected", boolText(pkg.Protected))
+	if pkg.Essential || pkg.Protected {
+		lines = append(lines, styleDanger("⚠ Paquete crítico: las operaciones están bloqueadas"))
+	}
+	if m.detailErr != "" {
+		lines = append(lines, styleDanger("No se pudo completar el detalle"), styleMuted("Enter reintenta; se muestran los datos disponibles del catálogo"))
+	}
+	lines = append(lines, "", styleTitle("Dependencias"))
+	lines = append(lines, wrapIndented(valueOr(pkg.Depends, "—"), width, "  ")...)
+	lines = append(lines, "", styleTitle("Descripción"))
+	lines = append(lines, wrapIndented(valueOr(pkg.Description, pkg.ShortDescription), width, "  ")...)
+	return lines
+}
+
+func (m Model) modalView() string {
+	title, body := m.modalContent()
+	modalWidth := min(100, max(10, m.width-2))
+	modalHeight := min(max(5, m.height-2), max(7, len(body)+5))
+	if modalHeight > m.height {
+		modalHeight = m.height
+	}
+	innerWidth := max(1, modalWidth-6)
+	body = wrapStyledLines(body, innerWidth)
+	innerHeight := max(1, modalHeight-5)
+	start := min(m.modalScroll, max(0, len(body)-innerHeight))
+	end := min(len(body), start+innerHeight)
+	visible := append([]string{styleTitle(title)}, body[start:end]...)
+	modal := lipgloss.NewStyle().
+		Width(modalWidth-2).
+		Height(modalHeight-2).
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(colors.accent).
+		Padding(1, 2).
+		Render(strings.Join(visible, "\n"))
+	return fitScreen(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, modal), m.width, m.height)
+}
+
+func (m Model) modalContent() (string, []string) {
+	switch m.modal {
+	case "checking":
+		return "Comprobando APT", []string{"Comprobando estado de APT… " + []string{"◐", "◓", "◑", "◒"}[m.spinner], "Esc cancela"}
+	case "confirm":
+		body := "Se ejecutará " + m.pendingOp.String()
+		if m.pendingOp != domain.OpUpdate {
+			body += " sobre " + m.pending.Name
+		}
+		body += "."
+		lines := []string{"Comando: " + commandDescription(m.pendingOp, m.pending.Name), "", body}
+		if len(m.risk.Reasons) > 0 {
+			lines = append(lines, "", styleDanger("Advertencias"))
+			for _, reason := range m.risk.Reasons {
+				lines = append(lines, styleDanger("• "+reason))
+			}
+		}
+		if m.pendingOp == domain.OpRemove || m.pendingOp == domain.OpPurge {
+			lines = append(lines, "", styleDanger("Esta operación modifica paquetes instalados."))
+		}
+		lines = append(lines, "", "Enter confirma · Esc cancela · PgUp/PgDn desplaza")
+		return "Confirmar operación", lines
+	case "confirmName":
+		lines := []string{"Comando: " + commandDescription(m.pendingOp, m.pending.Name), "", "Escribe exactamente el nombre del paquete:", m.pending.Name, "", "› " + m.confirmText + "▏"}
+		if m.confirmBad {
+			lines = append(lines, styleDanger("El nombre no coincide; revisa el texto e inténtalo otra vez."))
+		}
+		for _, reason := range m.risk.Reasons {
+			lines = append(lines, styleDanger("• "+reason))
+		}
+		lines = append(lines, "Enter confirma · Esc cancela · PgUp/PgDn desplaza")
+		return "Confirmación requerida", lines
+	case "blocked":
+		lines := []string{"Esta operación está bloqueada por la política de paquetes críticos."}
+		for _, reason := range m.risk.Reasons {
+			lines = append(lines, styleDanger("• "+reason))
+		}
+		lines = append(lines, "Enter/Esc cierra")
+		return "Operación bloqueada", lines
+	case "error":
+		return "No se pudo preparar la operación", []string{m.status, "Revisa el mensaje y vuelve a intentarlo.", "Enter/Esc cierra"}
+	case "running":
+		return "Operación en curso", []string{"APT usa el terminal. La TUI volverá al terminar."}
+	case "help":
+		return "Ayuda", []string{
+			"Navegación: Tab cambia lista/detalle · ↑/↓ o j/k mueve/desplaza",
+			"PgUp/PgDn página · Home/End inicio/fin · q o Ctrl+C salir",
+			"Búsqueda: / abrir · Ctrl+U limpiar · Enter/Esc terminar",
+			"Filtros: f abrir · Tab categoría · ↑/↓ valor · Enter aplicar · Esc cancelar · c limpiar",
+			"Paquetes: i instalar · u actualizar · d eliminar · p purgar · r índices",
+			"Errores: Enter reintenta el detalle o el catálogo · Ctrl+R reintenta el catálogo",
+			"Modales: Enter continuar/confirmar · Esc cancelar · PgUp/PgDn desplazar",
+			"Cada operación muestra el comando y pide confirmación antes de ejecutarse.",
+			"Essential/Protected se bloquean; las prioridades required/important requieren escribir el nombre.",
+			"No se detectan eliminaciones indirectas causadas por dependencias.",
+			"Enter/Esc cierra esta ayuda",
+		}
+	default:
+		return "lazy-apt", []string{"Estado desconocido", "Esc cierra"}
+	}
+}
+
+func (m Model) filterView() string {
+	width := min(88, max(10, m.width-2))
+	height := min(max(7, m.height-2), max(8, len(m.filterChoices(m.filterTab))+10))
+	if height > m.height {
+		height = m.height
+	}
+	innerWidth := max(1, width-6)
+	innerHeight := max(1, height-4)
+	choices := m.filterChoices(m.filterTab)
+	visibleLimit := max(1, innerHeight-6)
+	start := min(m.filterScroll, max(0, len(choices)-visibleLimit))
+	end := min(len(choices), start+visibleLimit)
+	rows := []string{
+		styleMuted("Tab cambia categoría · " + m.filterTabName() + " · " + fmt.Sprintf("%d valores", len(choices)-1)),
+		"",
+	}
+	for i := start; i < end; i++ {
+		choice := choices[i]
+		label := choice.label
+		if !choice.clear {
+			label = fmt.Sprintf("%s  (%d)", label, m.choiceCount(m.filterTab, choice))
+		}
+		if i == m.filterCursor[m.filterTab] {
+			rows = append(rows, styleSelected("› "+label))
+		} else if choice.clear {
+			rows = append(rows, styleDanger("  "+label))
+		} else {
+			rows = append(rows, "  "+label)
+		}
+	}
+	if end < len(choices) {
+		rows = append(rows, styleMuted("↓ más valores · PgDn"))
+	}
+	rows = append(rows, "", "↑/↓ mover · Enter aplicar · Esc cancelar · c limpiar")
+	for i := range rows {
+		rows[i] = trimText(rows[i], innerWidth)
+	}
+	content := append([]string{styleTitle("Filtros · " + m.filterTabName())}, rows...)
+	if len(content) > innerHeight {
+		content = content[:innerHeight]
+	}
+	modal := lipgloss.NewStyle().
+		Width(width-2).
+		Height(height-2).
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(colors.accent).
+		Padding(1, 2).
+		Render(strings.Join(content, "\n"))
+	return fitScreen(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, modal), m.width, m.height)
+}
+
+func (m Model) filterTabName() string {
+	return []string{"Estado", "Sección", "Prioridad"}[min(max(m.filterTab, 0), 2)]
+}
+
+func (m Model) filterViewportRows() int {
+	height := min(max(7, m.height-2), max(8, len(m.filterChoices(m.filterTab))+10))
+	if height > m.height {
+		height = m.height
+	}
+	return max(1, height-10)
+}
+
+func (m Model) detailContentWidth() int {
+	sizes := m.layout()
+	return max(1, sizes.rightWidth-4)
+}
+
+func (m Model) listViewportRows() int { return max(1, m.layout().listHeight-5) }
+
+func (m Model) detailViewportRows() int { return max(1, m.layout().detailHeight-3) }
+
+func (m Model) modalViewportRows() int {
+	_, body := m.modalContent()
+	width := min(100, max(10, m.width-2))
+	innerWidth := max(1, width-6)
+	wrapped := wrapStyledLines(body, innerWidth)
+	height := min(max(5, m.height-2), max(7, len(wrapped)+5))
+	if height > m.height {
+		height = m.height
+	}
+	return max(1, height-5)
+}
+
+func (m Model) modalLines() []string {
+	_, body := m.modalContent()
+	width := min(100, max(10, m.width-2))
+	return wrapStyledLines(body, max(1, width-6))
+}
+
+func (m Model) detailScrollPosition() string {
+	lines := len(m.detailLines())
+	visible := m.detailViewportRows()
+	if lines <= visible {
+		return ""
+	}
+	return fmt.Sprintf(" · %d–%d/%d", m.detailScroll+1, min(lines, m.detailScroll+visible), lines)
+}
+
+func renderPanel(title string, lines []string, width, height int, focused bool) string {
+	innerWidth := max(1, width-4)
+	innerHeight := max(1, height-2)
+	rows := make([]string, 0, innerHeight)
+	rows = append(rows, trimText(title, innerWidth))
+	rows = append(rows, lines...)
+	for i := range rows {
+		rows[i] = trimText(rows[i], innerWidth)
+	}
+	if len(rows) > innerHeight {
+		rows = rows[:innerHeight]
+	}
+	style := panelStyle(width, height, focused)
+	return style.Render(strings.Join(rows, "\n"))
+}
+
+func (m Model) packageStatusText(pkg domain.Package) string {
+	switch {
+	case pkg.Upgradable:
+		return styleState("↑ actualizable", false)
+	case pkg.Installed:
+		return styleState("● instalado", true)
+	default:
+		return styleMuted("○ disponible")
+	}
+}
+
+func statusGlyph(pkg domain.Package) string {
+	switch {
+	case pkg.Upgradable:
+		return "↑"
+	case pkg.Installed:
+		return "●"
+	default:
+		return "○"
+	}
+}
+
+func versionText(pkg domain.Package) string {
+	if pkg.Upgradable {
+		return valueOr(pkg.InstalledVersion, "—") + " → " + valueOr(pkg.CandidateVersion, "—")
+	}
+	if pkg.Installed {
+		return valueOr(pkg.InstalledVersion, "—")
+	}
+	return "—"
+}
+
+func commandDescription(op domain.Operation, name string) string {
+	cmd, err := commandFor(op, name)
+	if err != nil {
+		return string(op)
+	}
+	return strings.Join(cmd.Args, " ")
+}
+
+func wrapIndented(value string, width int, indent string) []string {
+	wrapped := wrapText(value, max(1, width-lipgloss.Width(indent)))
+	for i := range wrapped {
+		wrapped[i] = indent + wrapped[i]
+	}
+	return wrapped
+}
+
+func alignLine(left, right string, width int) string {
+	if lipgloss.Width(left)+lipgloss.Width(right)+1 > width {
+		return trimText(left, width)
+	}
+	return left + strings.Repeat(" ", max(1, width-lipgloss.Width(left)-lipgloss.Width(right))) + right
+}
+
+func fitScreen(value string, width, height int) string {
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	style := lipgloss.NewStyle().MaxWidth(width).MaxHeight(height)
+	return style.Render(value)
+}
+
+func wrapStyledLines(lines []string, width int) []string {
+	var result []string
+	for _, line := range lines {
+		if lipgloss.Width(line) <= width {
+			result = append(result, line)
+			continue
+		}
+		wrapped := lipgloss.NewStyle().Width(width).Render(line)
+		result = append(result, strings.Split(strings.TrimRight(wrapped, " \n"), "\n")...)
+	}
+	return result
+}
+
+func countText(value int) string {
+	text := fmt.Sprintf("%d", value)
+	if value < 1000 {
+		return text
+	}
+	var groups []string
+	for len(text) > 3 {
+		groups = append([]string{text[len(text)-3:]}, groups...)
+		text = text[:len(text)-3]
+	}
+	groups = append([]string{text}, groups...)
+	return strings.Join(groups, " ")
+}
+
+func valueOr(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+func boolText(value bool) string {
+	if value {
+		return "sí"
+	}
+	return "no"
+}
