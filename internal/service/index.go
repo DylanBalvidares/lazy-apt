@@ -35,6 +35,20 @@ type FilterTab struct {
 	Values []string
 }
 
+// filterableKeys limits facets to manager metadata that users actually filter
+// by: APT section/priority, Snap channel/revision/publisher and Flatpak
+// remote/branch/runtime.
+var filterableKeys = map[string]bool{
+	"seccion":   true,
+	"prioridad": true,
+	"canal":     true,
+	"revision":  true,
+	"editor":    true,
+	"remoto":    true,
+	"rama":      true,
+	"runtime":   true,
+}
+
 // Index is built once per catalog load. Search text, counters and filter
 // values are precomputed so rendering and keystrokes never re-scan metadata.
 type Index struct {
@@ -73,7 +87,7 @@ func NewIndex(packages []domain.Package) *Index {
 			index.installed++
 		}
 		for _, detail := range pkg.Details {
-			if detail.Value == "" {
+			if detail.Value == "" || !filterableKeys[detail.Key] {
 				continue
 			}
 			tab, ok := tabIndex[detail.Key]
