@@ -601,41 +601,70 @@ func (m Model) modalContent() (string, []string) {
 	}
 }
 
+func (m Model) filterTabStrip(innerWidth int) string {
+	tabs := m.filterTabsList()
+	labels := make([]string, 0, len(tabs))
+	for i, tab := range tabs {
+		if i == m.filterTab {
+			labels = append(labels, lipgloss.NewStyle().Foreground(colors.accent).Bold(true).Underline(true).Render(tab.label))
+		} else {
+			labels = append(labels, styleMuted(tab.label))
+		}
+	}
+	return trimText(strings.Join(labels, "   "), innerWidth)
+}
+
 func (m Model) filterView() string {
 	width := min(88, max(10, m.width-2))
 	tab := m.currentFilterTab()
-	height := min(max(7, m.height-2), max(8, len(tab.values)+10))
+	height := min(max(7, m.height-2), max(8, len(tab.values)+12))
 	if height > m.height {
 		height = m.height
 	}
 	innerWidth := max(1, width-6)
 	innerHeight := max(1, height-4)
 	choices := tab.values
-	visibleLimit := max(1, innerHeight-6)
+	visibleLimit := max(1, innerHeight-8)
 	start := min(m.filterScroll, max(0, len(choices)-visibleLimit))
 	end := min(len(choices), start+visibleLimit)
-	rows := []string{
-		styleMuted("Tab cambia categoría · " + tab.label + " · " + fmt.Sprintf("%d valores", len(choices)-1)),
-		"",
+
+	labelWidth, countWidth := 0, 0
+	for _, choice := range choices {
+		labelWidth = max(labelWidth, lipgloss.Width(choice.label))
+		if !choice.disabled {
+			countWidth = max(countWidth, lipgloss.Width(countText(m.choiceCount(tab, choice))))
+		}
 	}
+	active := m.tabValue(tab)
+
+	rows := []string{m.filterTabStrip(innerWidth), styleMuted(strings.Repeat("─", min(innerWidth, 16))), ""}
 	for i := start; i < end; i++ {
 		choice := choices[i]
-		label := choice.label
+		cursor := "  "
+		if i == m.filterCursor[m.filterTab] {
+			cursor = "› "
+		}
+		check := "  "
+		if choice.value == active {
+			check = "✓ "
+		}
 		if choice.disabled {
-			label = label + "  (no disponible)"
-		} else {
-			label = fmt.Sprintf("%s  (%d)", label, m.choiceCount(tab, choice))
+			reason := valueOr(choice.reason, "no disponible")
+			rows = append(rows, cursor+check+styleMuted(choice.label)+"  "+styleMuted("("+reason+")"))
+			continue
 		}
-		switch {
-		case i == m.filterCursor[m.filterTab]:
-			rows = append(rows, styleSelected("› "+label))
-		case choice.disabled:
-			rows = append(rows, styleMuted("  "+label))
-		case choice.value == "" && i == 0:
-			rows = append(rows, "  "+label)
-		default:
-			rows = append(rows, "  "+label)
+		count := countText(m.choiceCount(tab, choice))
+		line := check + choice.label +
+			strings.Repeat(" ", max(1, labelWidth-lipgloss.Width(choice.label)+2)) +
+			strings.Repeat(" ", max(0, countWidth-lipgloss.Width(count))) + count
+		if i == m.filterCursor[m.filterTab] {
+			rows = append(rows, styleSelected(trimText(cursor+line, innerWidth)))
+			continue
 		}
+		if choice.value == active {
+			line = styleSuccess("✓ ") + strings.TrimPrefix(line, "✓ ")
+		}
+		rows = append(rows, cursor+line)
 	}
 	rows = append(rows, "", styleDanger("Limpiar todos los filtros"), "", "↑/↓ mover · Enter aplicar · Esc cancelar · c limpiar")
 	for i := range rows {
@@ -656,11 +685,11 @@ func (m Model) filterView() string {
 }
 
 func (m Model) filterViewportRows() int {
-	height := min(max(7, m.height-2), max(8, len(m.currentFilterTab().values)+10))
+	height := min(max(7, m.height-2), max(8, len(m.currentFilterTab().values)+12))
 	if height > m.height {
 		height = m.height
 	}
-	return max(1, height-10)
+	return max(1, height-12)
 }
 
 func (m Model) detailContentWidth() int {

@@ -498,6 +498,17 @@ func TestDetailIdentityStaysVisibleWhileScrolling(t *testing.T) {
 	}
 }
 
+func TestFilterViewShowsCategoriesAndReasons(t *testing.T) {
+	m := fixtureModel(100, 30)
+	m.beginFilters()
+	view := m.filterView()
+	for _, want := range []string{"Gestor", "Estado", "✓", "no disponible en el sistema"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("filter view missing %q:\n%s", want, view)
+		}
+	}
+}
+
 func TestEmptyStatesDistinguishCatalogAndFilters(t *testing.T) {
 	m := fixtureModel(100, 30)
 	m.filter = service.Filter{Source: domain.SourceSnap}

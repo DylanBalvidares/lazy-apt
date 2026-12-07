@@ -31,6 +31,7 @@ type filterValue struct {
 	value    string
 	label    string
 	disabled bool
+	reason   string
 }
 
 type filterTab struct {
@@ -270,13 +271,16 @@ func (m Model) filterTabsList() []filterTab {
 func (m Model) sourceChoices() []filterValue {
 	choices := []filterValue{{value: "", label: "Todos"}}
 	for _, source := range m.service.Sources() {
-		label := source.Label()
-		state, _ := m.sourceState(source)
-		choices = append(choices, filterValue{
-			value:    string(source),
-			label:    label,
-			disabled: !state.Available,
-		})
+		state, ok := m.sourceState(source)
+		choice := filterValue{value: string(source), label: source.Label()}
+		switch {
+		case !ok || !state.Available:
+			choice.disabled = true
+			choice.reason = "no disponible en el sistema"
+		case state.Err != "":
+			choice.reason = "error al cargar: " + state.Err
+		}
+		choices = append(choices, choice)
 	}
 	return choices
 }
