@@ -183,13 +183,15 @@ func (m Model) listView(width, height int) string {
 	innerHeight := max(1, height-2)
 	visibleRows := max(1, innerHeight-3)
 	m = m.withListScroll(visibleRows)
-	items := m.listItems()
+	page := m.currentPage()
+	items := page.Items
 	start := min(m.listScroll, max(0, len(items)-1))
 	end := min(len(items), start+visibleRows)
-	title := fmt.Sprintf("Paquetes %s/%s", countText(len(items)), countText(len(m.snapshot.Packages)))
-	if len(items) > 0 && end > start {
-		title += fmt.Sprintf(" · %d–%d", start+1, end)
+	title := fmt.Sprintf("Página %d/%d · %s paquetes", page.Page, page.TotalPages, countText(page.Total))
+	if page.Total != len(m.snapshot.Packages) {
+		title += fmt.Sprintf(" de %s", countText(len(m.snapshot.Packages)))
 	}
+	pageStart := (page.Page - 1) * page.PageSize
 	lines := []string{m.searchLine(innerWidth), m.filterChipLine(innerWidth)}
 	if len(items) == 0 {
 		if m.loading {
@@ -201,24 +203,29 @@ func (m Model) listView(width, height int) string {
 		}
 	} else {
 		for i := start; i < end; i++ {
-			lines = append(lines, m.packageRow(items[i], i == m.selected, innerWidth))
+			lines = append(lines, m.packageRow(items[i], pageStart+i == m.selected, innerWidth))
 		}
 	}
 	return renderPanel(title, lines, width, height, m.focus == focusList)
 }
 
 func (m Model) withListScroll(rows int) Model {
-	if len(m.matches) == 0 {
+	page := m.currentPage()
+	if len(page.Items) == 0 {
 		m.listScroll = 0
 		return m
 	}
-	if m.selected < m.listScroll {
-		m.listScroll = m.selected
+	offset := m.selected - (page.Page-1)*page.PageSize
+	if offset < 0 {
+		offset = 0
 	}
-	if m.selected >= m.listScroll+rows {
-		m.listScroll = m.selected - rows + 1
+	if offset < m.listScroll {
+		m.listScroll = offset
 	}
-	m.listScroll = max(0, min(m.listScroll, max(0, len(m.matches)-rows)))
+	if offset >= m.listScroll+rows {
+		m.listScroll = offset - rows + 1
+	}
+	m.listScroll = max(0, min(m.listScroll, max(0, len(page.Items)-rows)))
 	return m
 }
 

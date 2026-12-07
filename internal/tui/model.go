@@ -39,11 +39,15 @@ type filterTab struct {
 	values []filterValue
 }
 
+// defaultPageSize is the fixed page size; it is a field so tests can shrink it.
+const defaultPageSize = 25
+
 type Model struct {
 	service    *service.Service
 	snapshot   service.Snapshot
 	matches    []domain.Package
 	selected   int
+	pageSize   int
 	listScroll int
 	query      string
 	searching  bool
@@ -107,6 +111,7 @@ type spinnerMsg struct{}
 func NewModel(packages *service.Service) Model {
 	return Model{
 		service:     packages,
+		pageSize:    defaultPageSize,
 		loading:     true,
 		detailCache: make(map[string]domain.Package),
 		status:      "Cargando paquetes instalados…",
@@ -146,8 +151,18 @@ func (m Model) prepare(ctx context.Context, id uint64, op domain.Operation, pkg 
 	}
 }
 
+// currentPage slices the cached matches. The page is derived from the selected
+// index, so search and filters reset it by resetting the selection.
+func (m Model) currentPage() service.Page {
+	page := 1
+	if m.pageSize > 0 && m.selected >= 0 {
+		page = m.selected/m.pageSize + 1
+	}
+	return service.Paginate(m.matches, page, m.pageSize)
+}
+
 // listItems are the packages rendered by the list for the current page.
-func (m Model) listItems() []domain.Package { return m.matches }
+func (m Model) listItems() []domain.Package { return m.currentPage().Items }
 
 func (m Model) selectedPackage() domain.Package {
 	if m.selected < 0 || m.selected >= len(m.matches) {
@@ -216,13 +231,18 @@ func (m *Model) refreshCounts() {
 
 func (m *Model) ensureListSelectionVisible() {
 	rows := max(1, m.listViewportRows())
-	if m.selected < m.listScroll {
-		m.listScroll = m.selected
+	page := m.currentPage()
+	offset := m.selected - (page.Page-1)*page.PageSize
+	if offset < 0 {
+		offset = 0
 	}
-	if m.selected >= m.listScroll+rows {
-		m.listScroll = m.selected - rows + 1
+	if offset < m.listScroll {
+		m.listScroll = offset
 	}
-	m.listScroll = max(0, min(m.listScroll, max(0, len(m.listItems())-rows)))
+	if offset >= m.listScroll+rows {
+		m.listScroll = offset - rows + 1
+	}
+	m.listScroll = max(0, min(m.listScroll, max(0, len(page.Items)-rows)))
 }
 
 func (m Model) filterTabsList() []filterTab {
@@ -392,6 +412,8 @@ func (m *Model) applyFilterChoice() tea.Cmd {
 	m.filtering = false
 	m.filterScroll = 0
 	m.refreshMatches()
+	m.selected = 0
+	m.listScroll = 0
 	m.status, m.statusTone = "Filtros aplicados", toneSuccess
 	return m.selectCurrent()
 }
@@ -401,6 +423,8 @@ func (m *Model) applyClearFilters() tea.Cmd {
 	m.filter = service.Filter{}
 	m.filtering = false
 	m.refreshMatches()
+	m.selected = 0
+	m.listScroll = 0
 	m.status, m.statusTone = "Filtros limpiados", toneSuccess
 	return m.selectCurrent()
 }

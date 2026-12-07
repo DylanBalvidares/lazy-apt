@@ -231,13 +231,13 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		if m.focus == focusDetail {
 			m.scrollDetail(-max(1, m.detailViewportRows()))
 		} else {
-			return m.moveSelection(-max(1, m.listViewportRows()))
+			return m.moveSelection(-max(1, m.pageSize))
 		}
 	case "pgdown":
 		if m.focus == focusDetail {
 			m.scrollDetail(max(1, m.detailViewportRows()))
 		} else {
-			return m.moveSelection(max(1, m.listViewportRows()))
+			return m.moveSelection(max(1, m.pageSize))
 		}
 	case "home":
 		if m.focus == focusDetail {

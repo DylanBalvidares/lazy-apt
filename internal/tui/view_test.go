@@ -341,6 +341,67 @@ func TestConfirmModalShowsExactCommand(t *testing.T) {
 	}
 }
 
+func bigModel(t *testing.T) Model {
+	t.Helper()
+	m := fixtureModel(100, 40)
+	packages := make([]domain.Package, 0, 60)
+	for i := 0; i < 60; i++ {
+		packages = append(packages, domain.Package{
+			ID: fmt.Sprintf("pkg-%02d", i), Name: fmt.Sprintf("pkg-%02d", i),
+			Source: domain.SourceAPT, Status: domain.StatusInstalled,
+		})
+	}
+	m.snapshot.Packages = packages
+	m.snapshot.Index = service.NewIndex(packages)
+	m.pageSize = 10
+	m.refreshMatches()
+	m.selected = 0
+	m.listScroll = 0
+	return m
+}
+
+func TestPaginationShowsCurrentPageAndTotal(t *testing.T) {
+	m := bigModel(t)
+	page := m.currentPage()
+	if page.Page != 1 || page.TotalPages != 6 || page.Total != 60 || len(page.Items) != 10 {
+		t.Fatalf("page = %#v", page)
+	}
+	view := m.listView(80, 20)
+	if !strings.Contains(view, "Página 1/6") {
+		t.Fatalf("page indicator missing:\n%s", view)
+	}
+	m.handleKey(tea.KeyMsg{Type: tea.KeyPgDown})
+	if page = m.currentPage(); page.Page != 2 || m.selected != 10 {
+		t.Fatalf("after PgDn: page=%#v selected=%d", page, m.selected)
+	}
+	m.handleKey(tea.KeyMsg{Type: tea.KeyEnd})
+	if page = m.currentPage(); page.Page != 6 || m.selected != 59 {
+		t.Fatalf("after End: page=%#v selected=%d", page, m.selected)
+	}
+	m.handleKey(tea.KeyMsg{Type: tea.KeyHome})
+	if page = m.currentPage(); page.Page != 1 || m.selected != 0 {
+		t.Fatalf("after Home: page=%#v selected=%d", page, m.selected)
+	}
+}
+
+func TestSearchAndFilterResetPagination(t *testing.T) {
+	m := bigModel(t)
+	m.selected = 25
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("pkg")})
+	if page := m.currentPage(); page.Page != 1 || m.selected != 0 {
+		t.Fatalf("search did not reset the page: %#v selected=%d", page, m.selected)
+	}
+
+	m = bigModel(t)
+	m.selected = 25
+	m.beginFilters()
+	m.applyFilterChoice()
+	if page := m.currentPage(); page.Page != 1 || m.selected != 0 {
+		t.Fatalf("filter did not reset the page: %#v selected=%d", page, m.selected)
+	}
+}
+
 func assertFitsTerminal(t *testing.T, view string, width, height int) {
 	t.Helper()
 	lines := strings.Split(view, "\n")
