@@ -1,9 +1,15 @@
 package tui
 
-import "github.com/charmbracelet/lipgloss"
+import (
+	"github.com/charmbracelet/lipgloss"
+	"lazy-apt/internal/domain"
+)
 
 type themeColors struct {
 	accent   lipgloss.AdaptiveColor
+	apt      lipgloss.AdaptiveColor
+	snap     lipgloss.AdaptiveColor
+	flatpak  lipgloss.AdaptiveColor
 	success  lipgloss.AdaptiveColor
 	warning  lipgloss.AdaptiveColor
 	danger   lipgloss.AdaptiveColor
@@ -14,14 +20,34 @@ type themeColors struct {
 }
 
 var colors = themeColors{
-	accent:   lipgloss.AdaptiveColor{Light: "#0969DA", Dark: "#6CB6FF"},
-	success:  lipgloss.AdaptiveColor{Light: "#1A7F37", Dark: "#7EE787"},
-	warning:  lipgloss.AdaptiveColor{Light: "#9A6700", Dark: "#E3B341"},
-	danger:   lipgloss.AdaptiveColor{Light: "#CF222E", Dark: "#FF7B72"},
+	accent:   lipgloss.AdaptiveColor{Light: "#0969DA", Dark: "#58A6FF"},
+	apt:      lipgloss.AdaptiveColor{Light: "#0969DA", Dark: "#58A6FF"},
+	snap:     lipgloss.AdaptiveColor{Light: "#B35900", Dark: "#E3873B"},
+	flatpak:  lipgloss.AdaptiveColor{Light: "#0F766E", Dark: "#39C5B0"},
+	success:  lipgloss.AdaptiveColor{Light: "#1A7F37", Dark: "#3FB950"},
+	warning:  lipgloss.AdaptiveColor{Light: "#9A6700", Dark: "#D29922"},
+	danger:   lipgloss.AdaptiveColor{Light: "#CF222E", Dark: "#F85149"},
 	text:     lipgloss.AdaptiveColor{Light: "#1F2328", Dark: "#E6EDF3"},
 	muted:    lipgloss.AdaptiveColor{Light: "#57606A", Dark: "#8B949E"},
 	border:   lipgloss.AdaptiveColor{Light: "#D0D7DE", Dark: "#30363D"},
 	selected: lipgloss.AdaptiveColor{Light: "#CFE8FF", Dark: "#1F3A5F"},
+}
+
+func sourceColor(source domain.Source) lipgloss.AdaptiveColor {
+	switch source {
+	case domain.SourceAPT:
+		return colors.apt
+	case domain.SourceSnap:
+		return colors.snap
+	case domain.SourceFlatpak:
+		return colors.flatpak
+	default:
+		return colors.muted
+	}
+}
+
+func styleSource(source domain.Source, value string) string {
+	return lipgloss.NewStyle().Foreground(sourceColor(source)).Render(value)
 }
 
 func panelStyle(targetWidth, targetHeight int, focused bool) lipgloss.Style {
@@ -49,6 +75,14 @@ func styleTitle(value string) string {
 
 func styleMuted(value string) string {
 	return lipgloss.NewStyle().Foreground(colors.muted).Render(value)
+}
+
+func styleSuccess(value string) string {
+	return lipgloss.NewStyle().Foreground(colors.success).Render(value)
+}
+
+func styleWarning(value string) string {
+	return lipgloss.NewStyle().Foreground(colors.warning).Render(value)
 }
 
 func styleState(value string, installed bool) string {

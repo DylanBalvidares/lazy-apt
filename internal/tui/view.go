@@ -49,14 +49,37 @@ func (m Model) View() string {
 		)
 	}
 	rows := []string{header}
+	if rail := m.managerRail(); rail != "" {
+		rows = append(rows, rail)
+	}
 	rows = append(rows, strings.Split(panels, "\n")...)
 	rows = append(rows, m.footerLines(sizes.footerRows)...)
 	return fitScreen(strings.Join(rows, "\n"), m.width, m.height)
 }
 
+// managerRailVisible folds the rail away on short or narrow terminals and when
+// no manager could contribute to the catalog.
+func (m Model) managerRailVisible() bool {
+	if m.height < 18 || m.width < 72 {
+		return false
+	}
+	for _, state := range m.snapshot.Sources {
+		if state.Available {
+			return true
+		}
+	}
+	return false
+}
+
 func (m Model) layout() layoutSizes {
 	headerRows := 1
+	if m.managerRailVisible() {
+		headerRows++
+	}
 	footerRows := 2
+	if !m.managerRailVisible() && len(m.unavailableSources()) > 0 {
+		footerRows++
+	}
 	panelHeight := max(2, m.height-headerRows-footerRows)
 	stacked := m.width < 80
 	if stacked {
@@ -106,22 +129,50 @@ func (m Model) headerView(compact bool) string {
 	left := styleTitle("lazy-apt") + styleMuted(" · paquetes instalados")
 	right := "cargando…"
 	if !m.loading {
-		total, installed, upgradable := m.packageCounts()
+		total, _, upgradable := m.packageCounts()
 		if m.width < 80 {
 			right = fmt.Sprintf("%s pkg · %s ↑", countText(total), countText(upgradable))
-		} else if m.width < 120 {
-			right = fmt.Sprintf("%s pkg · %s inst · %s ↑", countText(total), countText(installed), countText(upgradable))
 		} else {
-			right = fmt.Sprintf("%s paquetes · %s instalados · %s actualizables", countText(total), countText(installed), countText(upgradable))
+			right = fmt.Sprintf("%s paquetes · %s actualizables", countText(total), countText(upgradable))
 		}
-	}
-	if warnings := m.unavailableSources(); len(warnings) > 0 && m.width >= 120 {
-		left += styleMuted(" · " + joinWarnings(warnings))
 	}
 	if compact {
 		left = styleTitle("lazy-apt")
 	}
+	// Availability never disappears: with the rail hidden it folds into the
+	// header when there is room and into the footer in every case.
+	if warnings := m.unavailableSources(); len(warnings) > 0 && !m.managerRailVisible() && m.width >= 80 {
+		left += styleMuted(" · " + joinWarnings(warnings))
+	}
 	return alignLine(left, styleMuted(right), m.width)
+}
+
+// managerRail is the single distinctive element: one row with the real state
+// and package count of every configured manager.
+func (m Model) managerRail() string {
+	if !m.managerRailVisible() {
+		return ""
+	}
+	parts := make([]string, 0, len(m.service.Sources()))
+	for _, source := range m.service.Sources() {
+		state, ok := m.sourceState(source)
+		count := 0
+		if m.snapshot.Index != nil {
+			count = m.snapshot.Index.SourceCount(source)
+		}
+		switch {
+		case !ok || !state.Available:
+			parts = append(parts, styleMuted(source.Short())+" "+styleWarning("× no disponible"))
+		case state.Err != "":
+			parts = append(parts, styleSource(source, source.Short())+" "+countText(count)+" "+styleWarning("⚠ con avisos"))
+		default:
+			parts = append(parts, styleSource(source, source.Short())+" "+countText(count)+" "+styleSuccess("●"))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return trimText(" "+strings.Join(parts, "    "), m.width)
 }
 
 func (m Model) footerLines(rows int) []string {
@@ -132,7 +183,7 @@ func (m Model) footerLines(rows int) []string {
 	if m.statusTone == toneError {
 		state = styleDanger(state)
 	} else if m.statusTone == toneSuccess {
-		state = lipgloss.NewStyle().Foreground(colors.success).Render(state)
+		state = styleSuccess(state)
 	} else {
 		state = styleMuted(state)
 	}
@@ -140,7 +191,15 @@ func (m Model) footerLines(rows int) []string {
 	if rows == 1 {
 		return []string{trimText(state+" · "+m.keyHintsShort(), m.width)}
 	}
-	return []string{trimText(state, m.width), trimText(hints, m.width)}
+	lines := []string{trimText(state, m.width), trimText(hints, m.width)}
+	if rows >= 3 {
+		availability := joinWarnings(m.unavailableSources())
+		if availability == "" {
+			availability = "todos los gestores disponibles"
+		}
+		lines = append(lines, trimText(styleWarning(availability), m.width))
+	}
+	return lines
 }
 
 func (m Model) keyHints() string {
@@ -471,7 +530,8 @@ func (m Model) modalContent() (string, []string) {
 	case "help":
 		return "Ayuda", []string{
 			"Navegación: Tab cambia lista/detalle · ↑/↓ o j/k mueve/desplaza",
-			"PgUp/PgDn página · Home/End inicio/fin · q o Ctrl+C salir",
+			"PgUp/PgDn cambia de página en la lista y desplaza el detalle · Home/End inicio/fin · q o Ctrl+C salir",
+			"Cabecera: la rail muestra contador y estado de APT, Snap y Flatpak",
 			"Búsqueda: / abrir · Ctrl+U limpiar · Enter/Esc terminar",
 			"Filtros: f abrir · Tab categoría · ↑/↓ valor · Enter aplicar · Esc cancelar · c limpiar",
 			"Filtros disponibles: gestor, estado y metadatos propios de cada gestor",

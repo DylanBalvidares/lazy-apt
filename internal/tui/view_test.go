@@ -126,7 +126,11 @@ func fixtureModel(width, height int) Model {
 func TestViewFitsSupportedTerminalSizes(t *testing.T) {
 	sizes := []struct{ width, height int }{
 		{40, 15},
+		{60, 14},
+		{60, 20},
+		{79, 24},
 		{80, 24},
+		{119, 30},
 		{120, 40},
 		{200, 60},
 	}
@@ -399,6 +403,48 @@ func TestSearchAndFilterResetPagination(t *testing.T) {
 	m.applyFilterChoice()
 	if page := m.currentPage(); page.Page != 1 || m.selected != 0 {
 		t.Fatalf("filter did not reset the page: %#v selected=%d", page, m.selected)
+	}
+}
+
+func TestManagerRailTracksManagerState(t *testing.T) {
+	m := fixtureModel(100, 30)
+	rail := m.managerRail()
+	for _, want := range []string{"apt 2", "flat 1", "snap", "no disponible"} {
+		if !strings.Contains(rail, want) {
+			t.Fatalf("rail missing %q: %q", want, rail)
+		}
+	}
+	m.width = 71
+	if rail := m.managerRail(); rail != "" {
+		t.Fatalf("rail should fold on narrow terminals: %q", rail)
+	}
+	m.width = 100
+	m.height = 17
+	if rail := m.managerRail(); rail != "" {
+		t.Fatalf("rail should fold on short terminals: %q", rail)
+	}
+}
+
+func TestManagerRailHiddenWhenAllManagersFail(t *testing.T) {
+	m := fixtureModel(100, 30)
+	m.snapshot.Sources = []service.SourceState{
+		{Source: domain.SourceAPT},
+		{Source: domain.SourceSnap},
+		{Source: domain.SourceFlatpak},
+	}
+	if rail := m.managerRail(); rail != "" {
+		t.Fatalf("rail shown without available managers: %q", rail)
+	}
+}
+
+func TestHeaderDropsInstalledCounter(t *testing.T) {
+	m := fixtureModel(100, 30)
+	header := m.headerView(false)
+	if !strings.Contains(header, "3 paquetes · 1 actualizables") {
+		t.Fatalf("header = %q", header)
+	}
+	if strings.Contains(header, "1 instalados") {
+		t.Fatalf("header still counts installed packages: %q", header)
 	}
 }
 
