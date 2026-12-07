@@ -7,6 +7,7 @@ import (
 	"github.com/charmbracelet/bubbletea"
 	"lazy-apt/internal/apt"
 	"lazy-apt/internal/execx"
+	"lazy-apt/internal/flatpak"
 	"lazy-apt/internal/service"
 	"lazy-apt/internal/snap"
 	"lazy-apt/internal/tui"
@@ -17,6 +18,7 @@ func main() {
 	packages := service.New(
 		apt.NewManager(runner),
 		snap.NewManager(runner),
+		flatpak.NewManager(runner),
 	)
 
 	program := tea.NewProgram(tui.NewModel(packages), tea.WithAltScreen())
