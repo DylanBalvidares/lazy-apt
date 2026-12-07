@@ -94,8 +94,14 @@ func TestOperationLifecycle(t *testing.T) {
 	if !m.op.finished || !proc.closed {
 		t.Fatalf("finished = %v closed = %v", m.op.finished, proc.closed)
 	}
-	if !strings.Contains(strings.Join(m.operationFooterLines(), "\n"), "éxito") {
+	if !strings.Contains(strings.Join(m.operationFooterLines(), "\n"), "Completado · código 0") {
 		t.Fatalf("footer = %#v", m.operationFooterLines())
+	}
+	view := m.operationView()
+	for _, want := range []string{"Comando", m.op.command, "Salida · siguiendo", "Completado"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("operation view missing %q:\n%s", want, view)
+		}
 	}
 
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -109,8 +115,11 @@ func TestOperationFailureShowsExitCode(t *testing.T) {
 	updated, _ := m.Update(opEventMsg{event: domain.Event{Kind: domain.EventFinished, ExitCode: 100, Err: errors.New("falló")}, ok: true})
 	m = asModel(t, updated)
 	footer := strings.Join(m.operationFooterLines(), "\n")
-	if !strings.Contains(footer, "código 100") || !strings.Contains(footer, "falló") {
+	if !strings.Contains(footer, "código 100") || !strings.Contains(footer, "falló") || !strings.Contains(footer, "Falló") {
 		t.Fatalf("footer = %q", footer)
+	}
+	if !strings.Contains(footer, "Revisa la salida") {
+		t.Fatalf("failure banner missing next step: %q", footer)
 	}
 }
 

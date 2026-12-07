@@ -197,7 +197,9 @@ func (m Model) operationLogRows() int {
 	}
 	info := len(m.operationInfoLines())
 	footer := len(m.operationFooterLines())
-	return max(1, m.height-2-info-footer-2)
+	// Content: info + blank + log header + log + blank + footer, plus the
+	// panel title and borders.
+	return max(1, m.height-2-info-footer-3)
 }
 
 func (m Model) operationLogLines() []string {
@@ -209,16 +211,28 @@ func (m Model) operationLogLines() []string {
 
 func (m Model) operationInfoLines() []string {
 	op := m.op
-	lines := []string{
-		"Paquete:   " + op.pkg.Name,
-		"Operación: " + op.label,
-		"Comando:   " + op.command,
-		"Fase:      " + op.phase,
-		"Progreso:  " + op.progressBar(),
-		"Duración:  " + op.elapsed.Round(time.Second).String(),
+	width := max(1, m.width-4)
+	const labelWidth = 9
+
+	var lines []string
+	// The command is always shown in full, wrapped instead of truncated.
+	command := wrapText(op.command, max(1, width-labelWidth))
+	if len(command) == 0 {
+		command = []string{""}
 	}
+	for i, part := range command {
+		label := strings.Repeat(" ", labelWidth)
+		if i == 0 {
+			label = fmt.Sprintf("%-*s", labelWidth, "Comando")
+		}
+		lines = append(lines, label+part)
+	}
+
+	phase := fmt.Sprintf("%-*s%s", labelWidth, "Fase", op.phase)
+	lines = append(lines, alignLine(phase, styleMuted(clockText(op.elapsed)), width))
+	lines = append(lines, op.progressBar())
 	if op.notice != "" {
-		lines = append(lines, styleDanger(op.notice))
+		lines = append(lines, "", styleWarning("⚠ "+op.notice))
 	}
 	return lines
 }
@@ -226,51 +240,62 @@ func (m Model) operationInfoLines() []string {
 func (m Model) operationFooterLines() []string {
 	op := m.op
 	if op.finished {
-		result := fmt.Sprintf("Resultado: éxito (código 0)")
 		if op.err != nil || op.exitCode != 0 {
-			result = fmt.Sprintf("Resultado: error (código %d)", op.exitCode)
-			if op.err != nil {
-				result += " · " + op.err.Error()
+			code := fmt.Sprintf("código %d", op.exitCode)
+			if op.exitCode == 0 && op.err != nil {
+				code = "sin código de salida"
 			}
+			lines := []string{styleDanger(fmt.Sprintf("✗ Falló · %s · %s", code, durationText(op.elapsed)))}
+			if op.err != nil {
+				lines = append(lines, styleMuted("  "+op.err.Error()))
+			}
+			lines = append(lines, "  Revisa la salida; el paquete puede seguir instalado.  Enter vuelve")
+			return lines
 		}
-		return []string{"", result, "Enter/Esc vuelve a la lista"}
+		return []string{
+			styleSuccess(fmt.Sprintf("✓ Completado · código 0 · %s", durationText(op.elapsed))),
+			styleMuted("  Enter vuelve a la lista"),
+		}
 	}
 	return []string{
-		"",
-		"Ctrl+C cancela antes de la modificación · PgUp/PgDn desplaza · el resto de teclas se envía al proceso",
+		styleMuted("Ctrl+C cancela antes de la modificación · PgUp/PgDn desplaza · el resto de teclas se envía al proceso"),
 	}
 }
 
 func (op *operationState) progressBar() string {
-	width := 24
+	const width = 32
 	if op.determined {
 		filled := int(op.progress * float64(width))
 		filled = max(0, min(width, filled))
 		bar := strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
-		return fmt.Sprintf("[%s] %d%%", bar, int(op.progress*100))
+		return fmt.Sprintf("[%s] %d %%", bar, int(op.progress*100))
 	}
-	return fmt.Sprintf("[%s%s] sin porcentaje", []string{"◐", "◓", "◑", "◒"}[op.spinner%4], strings.Repeat("·", width-3))
+	return fmt.Sprintf("[%s%s] indeterminado", []string{"◐", "◓", "◑", "◒"}[op.spinner%4], strings.Repeat("·", width-1))
 }
 
 func (m Model) operationView() string {
 	op := m.op
-	title := "Operación · " + op.pkg.Source.Label() + " · " + op.label
+	title := op.pkg.Source.Short() + " · " + op.label + " · " + op.pkg.Name
 	info := m.operationInfoLines()
 	footer := m.operationFooterLines()
 	logRows := m.operationLogRows()
 
+	logHeader := "Salida · siguiendo"
+	if !op.follow {
+		logHeader = "Salida · en pausa"
+	}
 	logLines := op.lines
 	start := min(op.scroll, max(0, len(logLines)-logRows))
 	if op.follow {
 		start = max(0, len(logLines)-logRows)
 	}
 	end := min(len(logLines), start+logRows)
-	visible := make([]string, 0, logRows+1)
+	visible := make([]string, 0, logRows)
 	if len(logLines) == 0 {
-		visible = append(visible, styleMuted("  esperando salida del gestor…"))
+		visible = append(visible, styleMuted("│ esperando salida del gestor…"))
 	} else {
 		for _, line := range logLines[start:end] {
-			visible = append(visible, "  "+line)
+			visible = append(visible, "│ "+line)
 		}
 	}
 	if end < len(logLines) {
@@ -278,8 +303,21 @@ func (m Model) operationView() string {
 	}
 
 	lines := append([]string{}, info...)
-	lines = append(lines, styleTitle("Log"))
+	lines = append(lines, "", styleTitle(logHeader))
 	lines = append(lines, visible...)
+	lines = append(lines, "")
 	lines = append(lines, footer...)
 	return renderPanel(title, lines, m.width, m.height, true)
+}
+
+func clockText(duration time.Duration) string {
+	seconds := int(duration.Seconds())
+	return fmt.Sprintf("%02d:%02d", seconds/60, seconds%60)
+}
+
+func durationText(duration time.Duration) string {
+	if duration < time.Minute {
+		return strings.Replace(fmt.Sprintf("%.1f s", duration.Seconds()), ".", ",", 1)
+	}
+	return clockText(duration)
 }
