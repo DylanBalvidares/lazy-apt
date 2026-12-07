@@ -487,6 +487,17 @@ func TestRowsShowStableSourceColumn(t *testing.T) {
 	}
 }
 
+func TestDetailIdentityStaysVisibleWhileScrolling(t *testing.T) {
+	m := fixtureModel(100, 30)
+	m.detailScroll = 1000
+	view := m.View()
+	for _, want := range []string{"Instalada", "Candidata", "openssl"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("fixed detail identity missing %q:\n%s", want, view)
+		}
+	}
+}
+
 func TestEmptyStatesDistinguishCatalogAndFilters(t *testing.T) {
 	m := fixtureModel(100, 30)
 	m.filter = service.Filter{Source: domain.SourceSnap}

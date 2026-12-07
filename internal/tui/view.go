@@ -394,33 +394,68 @@ func (m Model) detailView(width, height int) string {
 	if pkg.Key() == "" {
 		return renderPanel("Detalle", []string{styleMuted("Selecciona un paquete de la lista para ver sus detalles.")}, width, height, m.focus == focusDetail)
 	}
-	if m.detail != nil && m.detail.Key() == pkg.Key() {
-		pkg = *m.detail
-	}
-	title := pkg.Name + " · " + pkg.Source.Label() + " · " + m.packageStatusText(pkg) + m.detailScrollPosition()
+	pkg = m.detailPackage()
+	title := pkg.Name + " · " + pkg.Source.Short() + " · " + m.packageStatusText(pkg) + m.detailScrollPosition()
 	if m.detailLoading {
 		title += " " + []string{"◐", "◓", "◑", "◒"}[m.spinner]
 	}
 	innerWidth := max(1, width-4)
-	lines := m.detailLinesFor(pkg, innerWidth)
-	visible := max(1, height-3)
-	start := min(m.detailScroll, max(0, len(lines)-visible))
-	end := min(len(lines), start+visible)
-	if start > 0 {
-		lines[start] = styleMuted("↑ contenido anterior")
+	identity := m.detailIdentityLines(pkg, innerWidth)
+	body := m.detailLinesFor(pkg, innerWidth)
+	visible := m.detailViewportRows()
+	start := min(m.detailScroll, max(0, len(body)-visible))
+	end := min(len(body), start+visible)
+	if start > 0 && end > start {
+		body[start] = styleMuted("↑ contenido anterior")
 	}
-	if end < len(lines) && end > start {
-		lines[end-1] = styleMuted("↓ más contenido · PgDn")
+	if end < len(body) && end > start {
+		body[end-1] = styleMuted("↓ más contenido · PgDn")
 	}
-	return renderPanel(title, lines[start:end], width, height, m.focus == focusDetail)
+	lines := append([]string{}, identity...)
+	lines = append(lines, body[start:end]...)
+	return renderPanel(title, lines, width, height, m.focus == focusDetail)
+}
+
+// detailIdentityLines is the fixed header: name/source/status live in the title
+// and these lines keep versions, size, risk and detail errors in view while the
+// body scrolls.
+func (m Model) detailIdentityLines(pkg domain.Package, width int) []string {
+	if pkg.Key() == "" {
+		return nil
+	}
+	lines := []string{}
+	installed := "Instalada " + valueOr(pkg.InstalledVersion, "—")
+	if pkg.Upgradable() {
+		candidate := "Candidata " + valueOr(pkg.CandidateVersion, "—")
+		gap := width - lipgloss.Width(installed) - lipgloss.Width(candidate)
+		if gap >= 2 {
+			lines = append(lines, installed+strings.Repeat(" ", gap)+candidate)
+		} else {
+			lines = append(lines, installed, candidate)
+		}
+	} else {
+		lines = append(lines, installed)
+	}
+	if pkg.Size != "" {
+		lines = append(lines, "Tamaño "+pkg.Size)
+	}
+	if len(pkg.RiskFlags) > 0 {
+		for _, line := range wrapText("⚠ "+strings.Join(pkg.RiskFlags, " · "), width) {
+			lines = append(lines, styleDanger(line))
+		}
+	}
+	if m.detailErr != "" {
+		lines = append(lines, styleDanger("✗ No se pudo completar el detalle"))
+		for _, line := range wrapText("Enter reintenta; se muestran los datos disponibles del catálogo", max(1, width-2)) {
+			lines = append(lines, styleMuted("  "+line))
+		}
+	}
+	lines = append(lines, styleMuted(strings.Repeat("─", max(1, width))))
+	return lines
 }
 
 func (m Model) detailLines() []string {
-	pkg := m.selectedPackage()
-	if m.detail != nil && m.detail.Key() == pkg.Key() {
-		pkg = *m.detail
-	}
-	return m.detailLinesFor(pkg, m.detailContentWidth())
+	return m.detailLinesFor(m.detailPackage(), m.detailContentWidth())
 }
 
 func (m Model) detailLinesFor(pkg domain.Package, width int) []string {
@@ -440,27 +475,14 @@ func (m Model) detailLinesFor(pkg domain.Package, width int) []string {
 			lines = append(lines, strings.Repeat(" ", labelWidth)+continuation)
 		}
 	}
-	addMeta("Gestor", pkg.Source.Label())
+	lines = append(lines, styleTitle("Metadatos"))
 	addMeta("ID", pkg.ID)
-	addMeta("Instalada", pkg.InstalledVersion)
-	addMeta("Candidata", pkg.CandidateVersion)
-	addMeta("Estado", pkg.Status.String())
-	addMeta("Tamaño", pkg.Size)
 	addMeta("Resumen", pkg.Summary)
-	if len(pkg.RiskFlags) > 0 {
-		lines = append(lines, styleDanger("⚠ "+strings.Join(pkg.RiskFlags, " · ")))
-	}
-	if m.detailErr != "" {
-		lines = append(lines, styleDanger("No se pudo completar el detalle"), styleMuted("Enter reintenta; se muestran los datos disponibles del catálogo"))
-	}
-	if len(pkg.Details) > 0 {
-		lines = append(lines, "", styleTitle("Metadatos de "+pkg.Source.Label()))
-		for _, detail := range pkg.Details {
-			if detail.Value == "" {
-				continue
-			}
-			addMeta(detail.Label, detail.Value)
+	for _, detail := range pkg.Details {
+		if detail.Value == "" {
+			continue
 		}
+		addMeta(detail.Label, detail.Value)
 	}
 	lines = append(lines, "", styleTitle("Dependencias"))
 	if len(pkg.Dependencies) == 0 {
@@ -648,7 +670,11 @@ func (m Model) detailContentWidth() int {
 
 func (m Model) listViewportRows() int { return max(1, m.layout().listHeight-5) }
 
-func (m Model) detailViewportRows() int { return max(1, m.layout().detailHeight-3) }
+func (m Model) detailViewportRows() int {
+	pkg := m.detailPackage()
+	identity := len(m.detailIdentityLines(pkg, m.detailContentWidth()))
+	return max(1, m.layout().detailHeight-3-identity)
+}
 
 func (m Model) modalViewportRows() int {
 	_, body := m.modalContent()
