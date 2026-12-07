@@ -2,27 +2,22 @@ package apt
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os/exec"
 
 	"lazy-apt/internal/domain"
+	"lazy-apt/internal/execx"
 )
 
-type APTOperations struct{ runner CommandRunner }
-
-func NewOperations(runner CommandRunner) *APTOperations { return &APTOperations{runner: runner} }
-
-func (o *APTOperations) Arguments(op domain.Operation, name string) ([]string, error) {
-	if op == domain.OpUpdate {
+// arguments returns apt-get arguments for an operation. No -y is added: the
+// operation window keeps a PTY so apt can ask interactive questions.
+func arguments(op domain.Operation, name string) ([]string, error) {
+	if op == domain.OpRefresh {
 		return []string{"update"}, nil
 	}
 	if !validPackageName(name) {
 		return nil, fmt.Errorf("nombre de paquete inválido: %q", name)
 	}
 	switch op {
-	case domain.OpInstall:
-		return []string{"install", name}, nil
 	case domain.OpUpgrade:
 		return []string{"install", "--only-upgrade", name}, nil
 	case domain.OpRemove:
@@ -34,18 +29,25 @@ func (o *APTOperations) Arguments(op domain.Operation, name string) ([]string, e
 	}
 }
 
-func (o *APTOperations) Busy(ctx context.Context) (bool, error) {
-	_, err := o.runner.Run(ctx, "fuser", "-s", "/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock", "/var/lib/apt/lists/lock")
-	if err == nil {
-		return true, nil
+func busy(ctx context.Context, runner CommandRunner) (bool, error) {
+	return execx.Busy(ctx, runner,
+		"/var/lib/dpkg/lock-frontend",
+		"/var/lib/dpkg/lock",
+		"/var/lib/apt/lists/lock",
+	)
+}
+
+func (m *Manager) OperationLabel(op domain.Operation) string {
+	switch op {
+	case domain.OpUpgrade:
+		return "actualizar"
+	case domain.OpRemove:
+		return "eliminar"
+	case domain.OpPurge:
+		return "purgar"
+	case domain.OpRefresh:
+		return "refrescar índices"
+	default:
+		return op.String()
 	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		if exitErr.ExitCode() == 1 {
-			return false, nil
-		}
-		return true, nil
-	}
-	// fuser is optional on minimal systems; apt-get still performs its own lock check.
-	return false, nil
 }

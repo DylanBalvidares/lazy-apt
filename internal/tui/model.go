@@ -2,8 +2,6 @@ package tui
 
 import (
 	"context"
-	"os"
-	"os/exec"
 	"sort"
 	"strings"
 	"time"
@@ -29,44 +27,56 @@ const (
 	toneError
 )
 
-type filterChoice struct {
-	value string
-	label string
-	clear bool
+type filterValue struct {
+	value    string
+	label    string
+	disabled bool
+}
+
+type filterTab struct {
+	key    string
+	label  string
+	values []filterValue
 }
 
 type Model struct {
-	packages      *service.Packages
-	operations    *service.Operations
-	all           []domain.Package
-	visible       []domain.Package
-	selected      int
-	listScroll    int
-	query         string
-	searching     bool
-	filter        service.Filter
-	filterDraft   service.Filter
-	filtering     bool
-	filterTab     int
-	filterCursor  [3]int
-	filterScroll  int
-	focus         panelFocus
-	width         int
-	height        int
-	loading       bool
-	spinner       int
+	service    *service.Service
+	snapshot   service.Snapshot
+	matches    []domain.Package
+	selected   int
+	listScroll int
+	query      string
+	searching  bool
+
+	filter       service.Filter
+	filterDraft  service.Filter
+	filtering    bool
+	filterTab    int
+	filterCursor []int
+	filterScroll int
+	filterCounts map[string]map[string]int
+
+	focus  panelFocus
+	width  int
+	height int
+
+	loading bool
+	spinner int
+
 	detail        *domain.Package
 	detailCache   map[string]domain.Package
 	detailErr     string
 	detailLoading bool
 	detailScroll  int
-	modal         string
-	modalScroll   int
-	status        string
-	statusTone    statusTone
-	pendingOp     domain.Operation
+
+	modal       string
+	modalScroll int
+	status      string
+	statusTone  statusTone
+
 	pending       domain.Package
-	risk          service.Risk
+	pendingOp     domain.Operation
+	risk          domain.Risk
 	confirmText   string
 	confirmBad    bool
 	catalogFailed bool
@@ -75,30 +85,31 @@ type Model struct {
 }
 
 type catalogMsg struct {
-	packages []domain.Package
-	err      error
+	snapshot service.Snapshot
 }
+
 type detailMsg struct {
-	name string
-	pkg  domain.Package
-	err  error
+	key string
+	pkg domain.Package
+	err error
 }
+
 type preparedMsg struct {
 	id   uint64
 	pkg  domain.Package
-	risk service.Risk
+	risk domain.Risk
 	err  error
 }
+
 type operationDoneMsg struct{ err error }
 type spinnerMsg struct{}
 
-func NewModel(packages *service.Packages, operations *service.Operations) Model {
+func NewModel(packages *service.Service) Model {
 	return Model{
-		packages:    packages,
-		operations:  operations,
+		service:     packages,
 		loading:     true,
 		detailCache: make(map[string]domain.Package),
-		status:      "Cargando catálogo APT…",
+		status:      "Cargando paquetes instalados…",
 	}
 }
 
@@ -108,247 +119,300 @@ func (m Model) Init() tea.Cmd {
 
 func (m Model) loadCatalog() tea.Cmd {
 	return func() tea.Msg {
-		packages, err := m.packages.List(context.Background())
-		return catalogMsg{packages: packages, err: err}
+		return catalogMsg{snapshot: m.service.Load(context.Background())}
 	}
 }
 
-func (m Model) loadDetail(name string) tea.Cmd {
+func (m Model) loadDetail(pkg domain.Package) tea.Cmd {
 	return func() tea.Msg {
-		pkg, err := m.packages.Detail(context.Background(), name)
-		return detailMsg{name: name, pkg: pkg, err: err}
+		detail, err := m.service.Detail(context.Background(), pkg)
+		return detailMsg{key: pkg.Key(), pkg: detail, err: err}
 	}
 }
 
 func (m Model) prepare(ctx context.Context, id uint64, op domain.Operation, pkg domain.Package) tea.Cmd {
 	return func() tea.Msg {
-		if op != domain.OpUpdate {
-			var err error
-			pkg, err = m.packages.Detail(ctx, pkg.Name)
+		if op != domain.OpRefresh {
+			detail, err := m.service.Detail(ctx, pkg)
 			if err != nil {
 				return preparedMsg{id: id, err: err}
 			}
+			pkg = detail
 		}
-		if err := m.operations.Prepare(ctx, op, pkg.Name); err != nil {
+		if err := m.service.Prepare(ctx, pkg, op); err != nil {
 			return preparedMsg{id: id, pkg: pkg, err: err}
 		}
-		return preparedMsg{id: id, pkg: pkg, risk: service.AssessRisk(pkg, op)}
+		return preparedMsg{id: id, pkg: pkg, risk: m.service.Risk(pkg, op)}
 	}
 }
 
-func (m Model) visiblePackages() []domain.Package {
-	return service.SearchAndFilter(m.all, m.query, m.filter)
+// listItems are the packages rendered by the list for the current page.
+func (m Model) listItems() []domain.Package { return m.matches }
+
+func (m Model) selectedPackage() domain.Package {
+	if m.selected < 0 || m.selected >= len(m.matches) {
+		return domain.Package{}
+	}
+	return m.matches[m.selected]
 }
 
-func (m *Model) refreshVisible() {
-	oldName := m.selectedPackage().Name
-	m.visible = m.visiblePackages()
+func (m Model) packageCounts() (total, installed, upgradable int) {
+	if m.snapshot.Index == nil {
+		return 0, 0, 0
+	}
+	return m.snapshot.Index.Totals()
+}
+
+func (m Model) sourceState(source domain.Source) (service.SourceState, bool) {
+	for _, state := range m.snapshot.Sources {
+		if state.Source == source {
+			return state, true
+		}
+	}
+	return service.SourceState{}, false
+}
+
+func (m Model) unavailableSources() []string {
+	var names []string
+	for _, state := range m.snapshot.Sources {
+		if !state.Available {
+			names = append(names, state.Source.Label()+" no disponible")
+			continue
+		}
+		if state.Err != "" {
+			names = append(names, state.Source.Label()+" con avisos")
+		}
+	}
+	return names
+}
+
+func (m *Model) refreshMatches() {
+	oldKey := m.selectedPackage().Key()
+	m.matches = nil
+	if m.snapshot.Index != nil {
+		m.matches = m.snapshot.Index.Filter(m.filter, m.query)
+	}
 	m.selected = 0
-	if oldName != "" {
-		for i, pkg := range m.visible {
-			if pkg.Name == oldName {
+	if oldKey != "" {
+		for i, pkg := range m.matches {
+			if pkg.Key() == oldKey {
 				m.selected = i
 				break
 			}
 		}
 	}
+	m.listScroll = 0
 	m.ensureListSelectionVisible()
+	m.refreshCounts()
 }
 
-func (m Model) selectedPackage() domain.Package {
-	if m.selected < 0 || m.selected >= len(m.visible) {
-		return domain.Package{}
+func (m *Model) refreshCounts() {
+	m.filterCounts = nil
+	if !m.filtering || m.snapshot.Index == nil {
+		return
 	}
-	return m.visible[m.selected]
+	m.filterCounts = m.snapshot.Index.Counts(m.filterDraft, m.query)
 }
 
-func (m Model) packageCounts() (total, installed, upgradable int) {
-	for _, pkg := range m.all {
-		total++
-		if pkg.Installed {
-			installed++
-		}
-		if pkg.Upgradable {
-			upgradable++
-		}
+func (m *Model) ensureListSelectionVisible() {
+	rows := max(1, m.listViewportRows())
+	if m.selected < m.listScroll {
+		m.listScroll = m.selected
 	}
-	return
+	if m.selected >= m.listScroll+rows {
+		m.listScroll = m.selected - rows + 1
+	}
+	m.listScroll = max(0, min(m.listScroll, max(0, len(m.listItems())-rows)))
 }
 
-func (m Model) filterChoices(tab int) []filterChoice {
-	var choices []filterChoice
-	switch tab {
-	case 0:
-		choices = []filterChoice{{value: "", label: "Todos"}, {value: "instalado", label: "Instalado"}, {value: "disponible", label: "Disponible"}, {value: "actualizable", label: "Actualizable"}}
-	case 1:
-		choices = []filterChoice{{value: "", label: "Todas las secciones"}}
-		for _, value := range uniqueValues(m.all, func(p domain.Package) string { return p.Section }) {
-			if value != "todas" {
-				choices = append(choices, filterChoice{value: value, label: value})
-			}
+func (m Model) filterTabsList() []filterTab {
+	tabs := []filterTab{
+		{key: "source", label: "Gestor", values: m.sourceChoices()},
+		{key: "status", label: "Estado", values: []filterValue{
+			{value: "", label: "Todos"},
+			{value: "instalado", label: "Instalado"},
+			{value: "actualizable", label: "Actualizable"},
+		}},
+	}
+	if m.snapshot.Index == nil {
+		return tabs
+	}
+	for _, tab := range m.snapshot.Index.Tabs() {
+		values := []filterValue{{value: "", label: "Todos"}}
+		for _, value := range tab.Values {
+			values = append(values, filterValue{value: value, label: value})
 		}
+		tabs = append(tabs, filterTab{key: tab.Key, label: tab.Label, values: values})
+	}
+	return tabs
+}
+
+func (m Model) sourceChoices() []filterValue {
+	choices := []filterValue{{value: "", label: "Todos"}}
+	for _, source := range m.service.Sources() {
+		label := source.Label()
+		state, _ := m.sourceState(source)
+		choices = append(choices, filterValue{
+			value:    string(source),
+			label:    label,
+			disabled: !state.Available,
+		})
+	}
+	return choices
+}
+
+func (m Model) currentFilterTab() filterTab {
+	tabs := m.filterTabsList()
+	if len(tabs) == 0 {
+		return filterTab{}
+	}
+	index := min(max(m.filterTab, 0), len(tabs)-1)
+	return tabs[index]
+}
+
+func (m *Model) tabValue(tab filterTab) string {
+	switch tab.key {
+	case "source":
+		return string(m.filterDraft.Source)
+	case "status":
+		return m.filterDraft.Status
 	default:
-		choices = []filterChoice{{value: "", label: "Todas las prioridades"}}
-		for _, value := range uniqueValues(m.all, func(p domain.Package) string { return p.Priority }) {
-			if value != "todas" {
-				choices = append(choices, filterChoice{value: value, label: value})
-			}
-		}
-	}
-	return append(choices, filterChoice{label: "Limpiar todos los filtros", clear: true})
-}
-
-func uniqueValues(packages []domain.Package, pick func(domain.Package) string) []string {
-	values := map[string]bool{}
-	for _, pkg := range packages {
-		if value := pick(pkg); value != "" {
-			values[value] = true
-		}
-	}
-	result := make([]string, 0, len(values))
-	for value := range values {
-		result = append(result, value)
-	}
-	sort.Strings(result)
-	return result
-}
-
-func filterValue(filter service.Filter, tab int) string {
-	switch tab {
-	case 0:
-		return filter.Status
-	case 1:
-		return filter.Section
-	default:
-		return filter.Priority
+		return m.filterDraft.Meta[tab.key]
 	}
 }
 
-func (m *Model) setFilterValue(tab int, value string) {
-	switch tab {
-	case 0:
+func (m *Model) setTabValue(tab filterTab, value string) {
+	switch tab.key {
+	case "source":
+		m.filterDraft.Source = domain.Source(value)
+	case "status":
 		m.filterDraft.Status = value
-	case 1:
-		m.filterDraft.Section = value
 	default:
-		m.filterDraft.Priority = value
+		if m.filterDraft.Meta == nil {
+			m.filterDraft.Meta = map[string]string{}
+		}
+		if value == "" {
+			delete(m.filterDraft.Meta, tab.key)
+		} else {
+			m.filterDraft.Meta[tab.key] = value
+		}
 	}
 }
 
-func (m *Model) setFilterCursor(tab int) {
-	value := filterValue(m.filterDraft, tab)
-	for i, choice := range m.filterChoices(tab) {
-		if !choice.clear && choice.value == value {
-			m.filterCursor[tab] = i
-			m.ensureFilterCursorVisible()
+func (m *Model) setFilterCursor(tab filterTab) {
+	value := m.tabValue(tab)
+	for i, choice := range tab.values {
+		if choice.value == value && !choice.disabled {
+			m.setCursorIndex(i)
 			return
 		}
 	}
-	m.filterCursor[tab] = 0
+	m.setCursorIndex(0)
+}
+
+func (m *Model) setCursorIndex(index int) {
+	tabs := len(m.filterTabsList())
+	if len(m.filterCursor) != tabs {
+		cursor := make([]int, tabs)
+		copy(cursor, m.filterCursor)
+		m.filterCursor = cursor
+	}
+	if len(m.filterCursor) == 0 {
+		return
+	}
+	m.filterTab = min(max(m.filterTab, 0), tabs-1)
+	m.filterCursor[m.filterTab] = max(0, index)
 	m.ensureFilterCursorVisible()
 }
 
 func (m *Model) ensureFilterCursorVisible() {
-	visible := m.filterViewportRows()
-	if m.filterCursor[m.filterTab] < m.filterScroll {
-		m.filterScroll = m.filterCursor[m.filterTab]
+	if len(m.filterCursor) == 0 {
+		return
 	}
-	if m.filterCursor[m.filterTab] >= m.filterScroll+visible {
-		m.filterScroll = m.filterCursor[m.filterTab] - visible + 1
+	visible := m.filterViewportRows()
+	cursor := m.filterCursor[m.filterTab]
+	if cursor < m.filterScroll {
+		m.filterScroll = cursor
+	}
+	if cursor >= m.filterScroll+visible {
+		m.filterScroll = cursor - visible + 1
 	}
 }
 
 func (m *Model) beginFilters() {
-	m.filterDraft = m.filter
+	m.filterDraft = m.filter.Clone()
 	m.filterTab = 0
 	m.filtering = true
 	m.filterScroll = 0
-	for tab := range m.filterCursor {
+	m.filterCursor = make([]int, len(m.filterTabsList()))
+	for index, tab := range m.filterTabsList() {
+		m.filterTab = index
 		m.setFilterCursor(tab)
 	}
+	m.filterTab = 0
+	m.refreshCounts()
 }
 
 func (m *Model) moveFilterCursor(delta int) {
-	choices := m.filterChoices(m.filterTab)
-	index := m.filterCursor[m.filterTab] + delta
-	if index < 0 {
-		index = 0
+	tab := m.currentFilterTab()
+	if len(m.filterCursor) <= m.filterTab {
+		return
 	}
-	if index >= len(choices) {
-		index = len(choices) - 1
+	index := m.filterCursor[m.filterTab]
+	for {
+		index += delta
+		if index < 0 || index >= len(tab.values) {
+			return
+		}
+		if !tab.values[index].disabled {
+			break
+		}
 	}
 	m.filterCursor[m.filterTab] = index
 	m.ensureFilterCursorVisible()
 }
 
-func (m *Model) applyFilterChoice() tea.Cmd {
-	choices := m.filterChoices(m.filterTab)
+func (m *Model) selectedFilterChoice() (filterValue, bool) {
+	tab := m.currentFilterTab()
+	if len(m.filterCursor) <= m.filterTab {
+		return filterValue{}, false
+	}
 	index := m.filterCursor[m.filterTab]
-	if index < 0 || index >= len(choices) {
-		return nil
+	if index < 0 || index >= len(tab.values) {
+		return filterValue{}, false
 	}
-	choice := choices[index]
-	if choice.clear {
-		m.filterDraft = service.Filter{}
-	} else {
-		m.setFilterValue(m.filterTab, choice.value)
+	return tab.values[index], true
+}
+
+func (m *Model) applyFilterChoice() tea.Cmd {
+	if choice, ok := m.selectedFilterChoice(); ok {
+		m.setTabValue(m.currentFilterTab(), choice.value)
 	}
-	m.filter = m.filterDraft
+	m.filter = m.filterDraft.Clone()
 	m.filtering = false
 	m.filterScroll = 0
-	m.refreshVisible()
+	m.refreshMatches()
 	m.status, m.statusTone = "Filtros aplicados", toneSuccess
 	return m.selectCurrent()
 }
 
-func (m Model) choiceCount(tab int, choice filterChoice) int {
-	if choice.clear {
+func (m *Model) applyClearFilters() tea.Cmd {
+	m.filterDraft = service.Filter{}
+	m.filter = service.Filter{}
+	m.filtering = false
+	m.refreshMatches()
+	m.status, m.statusTone = "Filtros limpiados", toneSuccess
+	return m.selectCurrent()
+}
+
+func (m *Model) choiceCount(tab filterTab, choice filterValue) int {
+	if choice.disabled {
 		return 0
 	}
-	filter := m.filterDraft
-	switch tab {
-	case 0:
-		filter.Status = choice.value
-	case 1:
-		filter.Section = choice.value
-	default:
-		filter.Priority = choice.value
+	if m.filterCounts == nil {
+		return 0
 	}
-	return len(service.SearchAndFilter(m.all, m.query, filter))
-}
-
-func commandFor(op domain.Operation, name string) (*exec.Cmd, error) {
-	args, err := operationArgs(op, name)
-	if err != nil {
-		return nil, err
-	}
-	var cmd *exec.Cmd
-	if os.Geteuid() == 0 {
-		cmd = exec.Command("apt-get", args...)
-	} else {
-		cmd = exec.Command("sudo", append([]string{"--", "apt-get"}, args...)...)
-	}
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
-	return cmd, nil
-}
-
-func operationArgs(op domain.Operation, name string) ([]string, error) {
-	args := []string{"-y"}
-	switch op {
-	case domain.OpUpdate:
-		args = []string{"update"}
-	case domain.OpInstall:
-		args = append(args, "install", name)
-	case domain.OpUpgrade:
-		args = append(args, "install", "--only-upgrade", name)
-	case domain.OpRemove:
-		args = append(args, "remove", name)
-	case domain.OpPurge:
-		args = append(args, "purge", name)
-	default:
-		return nil, os.ErrInvalid
-	}
-	return args, nil
+	return m.filterCounts[tab.key][choice.value]
 }
 
 func trimText(value string, width int) string {
@@ -411,4 +475,13 @@ func splitWord(word string, width int) (string, string) {
 		used += runeWidth
 	}
 	return chunk.String(), ""
+}
+
+func sortedKeys(values map[string]string) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
