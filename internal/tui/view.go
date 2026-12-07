@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"lazy-apt/internal/domain"
+	"lazy-apt/internal/service"
 )
 
 type layoutSizes struct {
@@ -215,15 +216,15 @@ func (m Model) keyHints() string {
 	case m.modal != "":
 		return "Enter confirmar/cerrar · Esc volver · PgUp/PgDn desplazar"
 	case m.focus == focusDetail:
-		if m.width < 120 {
-			return "Tab lista · ↑↓/PgUp/Dn desplazar · Home/End · u/d/p/r operaciones · ? ayuda · q salir"
+		if m.width < 150 {
+			return "Tab lista · ↑↓ · PgUp/Dn desplaza · Home/End · u/d/p/r · ? · q salir"
 		}
-		return "Tab lista · ↑/↓ desplazar · PgUp/PgDn página · Home/End · u actualizar · d eliminar · p purgar · r metadatos · ? ayuda · q salir"
+		return "Tab lista · ↑/↓ desplazar · PgUp/PgDn desplaza · Home/End · u actualizar · d eliminar · p purgar · r metadatos · ? ayuda · q salir"
 	default:
-		if m.width < 120 {
-			return "Tab detalle · ↑↓/j/k · PgUp/Dn · / buscar · f filtros · u/d/p/r operaciones · ? · q salir"
+		if m.width < 150 {
+			return "Tab detalle · ↑↓ · PgUp/Dn página · / buscar · f filtros · u/d/p/r · ? · q salir"
 		}
-		return "Tab detalle · ↑/↓ o j/k mover · PgUp/PgDn · / buscar · f filtros · u actualizar · d eliminar · p purgar · r metadatos · ? ayuda · q salir"
+		return "Tab detalle · ↑/↓ o j/k mover · PgUp/PgDn página · / buscar · f filtros · u actualizar · d eliminar · p purgar · r metadatos · ? ayuda · q salir"
 	}
 }
 
@@ -237,7 +238,10 @@ func (m Model) keyHintsShort() string {
 	if m.modal != "" {
 		return "Enter continuar · Esc cancelar"
 	}
-	return "Tab foco · / buscar · f filtros · u/d/p/r operaciones · ? ayuda · q salir"
+	if m.focus == focusDetail {
+		return "Tab lista · ↑↓ · PgUp/Dn desplaza · u/d/p/r · ? · q salir"
+	}
+	return "Tab detalle · ↑↓ · PgUp/Dn página · / buscar · f filtros · u/d/p/r · ? · q salir"
 }
 
 func (m Model) listView(width, height int) string {
@@ -249,19 +253,19 @@ func (m Model) listView(width, height int) string {
 	items := page.Items
 	start := min(m.listScroll, max(0, len(items)-1))
 	end := min(len(items), start+visibleRows)
-	title := fmt.Sprintf("Página %d/%d · %s paquetes", page.Page, page.TotalPages, countText(page.Total))
-	if page.Total != len(m.snapshot.Packages) {
-		title += fmt.Sprintf(" de %s", countText(len(m.snapshot.Packages)))
-	}
+	title := listTitle(page, len(m.snapshot.Packages))
 	pageStart := (page.Page - 1) * page.PageSize
 	lines := []string{m.searchLine(innerWidth), m.filterChipLine(innerWidth)}
 	if len(items) == 0 {
-		if m.loading {
+		switch {
+		case m.loading:
 			lines = append(lines, styleMuted("Esperando paquetes instalados…"))
-		} else if m.catalogFailed {
+		case m.catalogFailed:
 			lines = append(lines, styleDanger("Ningún gestor disponible · Enter o Ctrl+R reintenta"))
-		} else {
-			lines = append(lines, styleMuted("Sin resultados · limpia búsqueda o filtros con f"))
+		case len(m.snapshot.Packages) == 0:
+			lines = append(lines, styleMuted("No hay paquetes instalados en los gestores disponibles"))
+		default:
+			lines = append(lines, styleMuted("Ningún paquete coincide · f limpia los filtros"))
 		}
 	} else {
 		for i := start; i < end; i++ {
@@ -319,7 +323,7 @@ func (m Model) filterChipLine(width int) string {
 		}
 	}
 	if len(chips) == 0 {
-		return trimText(styleMuted("Sin filtros · f editar"), width)
+		return trimText(styleMuted("Todos los paquetes · f filtrar"), width)
 	}
 	return trimText(strings.Join(chips, "  ")+"  "+styleMuted("f editar"), width)
 }
@@ -340,23 +344,49 @@ func (m Model) packageRow(pkg domain.Package, selected bool, width int) string {
 	}
 	contentWidth := max(1, width-2)
 	rightWidth := min(34, max(10, contentWidth/2))
-	version := versionText(pkg)
-	prefix := lipgloss.NewStyle().Foreground(color).Render(marker) + " "
-	if width >= 60 {
-		prefix += styleMuted(pkg.Source.Short()) + " "
-	}
+	version := trimText(versionText(pkg), rightWidth)
+	sourceLabel := fmt.Sprintf("%-4s", pkg.Source.Short())
+	prefix := marker + " " + sourceLabel + " "
 	nameWidth := max(1, contentWidth-lipgloss.Width(prefix)-rightWidth-1)
-	left := prefix + trimText(pkg.Name, nameWidth)
-	right := trimText(version, rightWidth)
-	spaces := max(1, contentWidth-lipgloss.Width(left)-lipgloss.Width(right))
-	row := left + strings.Repeat(" ", spaces) + right
+	name := trimText(pkg.Name, nameWidth)
+	spaces := max(1, contentWidth-lipgloss.Width(prefix)-lipgloss.Width(name)-lipgloss.Width(version))
 	if selected {
-		row = lipgloss.NewStyle().Width(contentWidth).Foreground(colors.text).Background(colors.selected).Render(trimText(row, contentWidth))
-		row = lipgloss.NewStyle().Foreground(colors.accent).Render("▌") + " " + row
-	} else {
-		row = "  " + row
+		// Every segment repaints the selection background so the source keeps
+		// its color without breaking the highlight.
+		rest := lipgloss.NewStyle().Foreground(colors.text).Background(colors.selected)
+		markerStyle := lipgloss.NewStyle().Foreground(color).Background(colors.selected)
+		sourceStyle := lipgloss.NewStyle().Foreground(sourceColor(pkg.Source)).Background(colors.selected)
+		row := markerStyle.Render(marker) + rest.Render(" ") +
+			sourceStyle.Render(sourceLabel) + rest.Render(" "+name+strings.Repeat(" ", spaces)+version)
+		return trimText(lipgloss.NewStyle().Foreground(colors.accent).Render("▌")+" "+row, width)
 	}
-	return trimText(row, width)
+	left := lipgloss.NewStyle().Foreground(color).Render(marker) + " " + styleSource(pkg.Source, sourceLabel) + " " + name
+	return trimText("  "+left+strings.Repeat(" ", spaces)+version, width)
+}
+
+// listTitle reports page, visible range and total so pagination is readable
+// without an extra pager row.
+func listTitle(page service.Page, catalogTotal int) string {
+	first, last := 0, 0
+	if len(page.Items) > 0 {
+		first = (page.Page-1)*page.PageSize + 1
+		last = first + len(page.Items) - 1
+	}
+	title := fmt.Sprintf("Página %d/%d · %s–%s de %s", page.Page, page.TotalPages, countText(first), countText(last), countText(page.Total))
+	if page.Total != catalogTotal {
+		title += fmt.Sprintf(" (de %s)", countText(catalogTotal))
+	}
+	return title
+}
+
+// detailPackage returns the selected package with the richer detail data when
+// it has already been loaded.
+func (m Model) detailPackage() domain.Package {
+	pkg := m.selectedPackage()
+	if m.detail != nil && m.detail.Key() == pkg.Key() {
+		pkg = *m.detail
+	}
+	return pkg
 }
 
 func (m Model) detailView(width, height int) string {

@@ -448,6 +448,64 @@ func TestHeaderDropsInstalledCounter(t *testing.T) {
 	}
 }
 
+func TestListTitleShowsVisibleRange(t *testing.T) {
+	m := bigModel(t)
+	if view := m.listView(80, 20); !strings.Contains(view, "Página 1/6 · 1–10 de 60") {
+		t.Fatalf("first page range missing:\n%s", view)
+	}
+	m.selected = 10
+	if view := m.listView(80, 20); !strings.Contains(view, "Página 2/6 · 11–20 de 60") {
+		t.Fatalf("second page range missing:\n%s", view)
+	}
+}
+
+func TestRowsShowStableSourceColumn(t *testing.T) {
+	m := fixtureModel(100, 30)
+	rows := map[domain.Source]string{}
+	for _, pkg := range m.matches {
+		if _, ok := rows[pkg.Source]; !ok {
+			rows[pkg.Source] = m.packageRow(pkg, false, 70)
+		}
+	}
+	for _, want := range []struct {
+		source domain.Source
+		label  string
+	}{
+		{domain.SourceAPT, "apt"},
+		{domain.SourceFlatpak, "flat"},
+	} {
+		row, ok := rows[want.source]
+		if !ok {
+			t.Fatalf("missing row for %s", want.source)
+		}
+		if !strings.Contains(row, want.label) {
+			t.Fatalf("row for %s missing source label %q: %q", want.source, want.label, row)
+		}
+		if lipgloss.Width(row) > 70 {
+			t.Fatalf("row for %s overflows: %q", want.source, row)
+		}
+	}
+}
+
+func TestEmptyStatesDistinguishCatalogAndFilters(t *testing.T) {
+	m := fixtureModel(100, 30)
+	m.filter = service.Filter{Source: domain.SourceSnap}
+	m.refreshMatches()
+	if view := m.listView(80, 20); !strings.Contains(view, "Ningún paquete coincide") {
+		t.Fatalf("filtered empty state missing:\n%s", view)
+	}
+	m.filter = service.Filter{}
+	m.snapshot = service.Snapshot{Index: service.NewIndex(nil)}
+	m.refreshMatches()
+	if view := m.listView(80, 20); !strings.Contains(view, "No hay paquetes instalados en los gestores disponibles") {
+		t.Fatalf("empty catalog state missing:\n%s", view)
+	}
+	m.catalogFailed = true
+	if view := m.listView(80, 20); !strings.Contains(view, "Ningún gestor disponible") {
+		t.Fatalf("no-manager state missing:\n%s", view)
+	}
+}
+
 func assertFitsTerminal(t *testing.T, view string, width, height int) {
 	t.Helper()
 	lines := strings.Split(view, "\n")
