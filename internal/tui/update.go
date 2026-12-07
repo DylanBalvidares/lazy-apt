@@ -3,8 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -18,6 +16,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ensureListSelectionVisible()
 		m.ensureFilterCursorVisible()
 		m.clampDetailScroll()
+		if m.op != nil && m.op.proc != nil {
+			_ = m.op.proc.Resize(m.width, m.height)
+		}
 		return m, nil
 	case catalogMsg:
 		m.loading = false
@@ -92,21 +93,30 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.modal = "confirm"
 		}
 		return m, nil
-	case operationDoneMsg:
-		m.modal = ""
-		m.confirmText = ""
-		m.detail = nil
-		m.detailLoading = false
-		m.statusTone = toneInfo
-		if msg.err != nil {
-			m.status = "La operación terminó con error: " + msg.err.Error()
-			m.statusTone = toneError
-		} else {
-			m.status = "Operación terminada; actualizando catálogo…"
-			m.statusTone = toneSuccess
+	case opStartedMsg:
+		if m.op == nil {
+			return m, nil
 		}
-		m.loading = true
-		return m, tea.Batch(m.loadCatalog(), tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg { return spinnerMsg{} }))
+		if msg.err != nil {
+			m.op.err = msg.err
+			m.op.finished = true
+			m.op.elapsed = time.Since(m.op.started)
+			m.status = "No se pudo iniciar la operación: " + msg.err.Error()
+			m.statusTone = toneError
+			return m, nil
+		}
+		m.op.proc = msg.proc
+		_ = msg.proc.Resize(m.width, m.height)
+		return m, waitEvent(msg.proc)
+	case opEventMsg:
+		return m.handleOperationEvent(msg)
+	case opTickMsg:
+		if m.op == nil || m.op.finished {
+			return m, nil
+		}
+		m.op.elapsed = time.Since(m.op.started)
+		m.op.spinner++
+		return m, tea.Tick(time.Second, func(time.Time) tea.Msg { return opTickMsg{} })
 	case spinnerMsg:
 		if m.loading || m.detailLoading {
 			m.spinner = (m.spinner + 1) % 4
@@ -141,6 +151,9 @@ func joinWarnings(warnings []string) string {
 
 func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	key := msg.String()
+	if m.op != nil {
+		return m.handleOperationKey(msg)
+	}
 	if m.searching {
 		switch key {
 		case "esc", "enter":
@@ -442,21 +455,47 @@ func (m *Model) beginOperation(op domain.Operation) tea.Cmd {
 }
 
 func (m *Model) executePending() tea.Cmd {
-	argv, err := m.service.Command(m.pending, m.pendingOp)
-	if err != nil {
-		m.modal = "error"
-		m.status = err.Error()
-		m.statusTone = toneError
-		return nil
+	return m.startOperation()
+}
+
+func (m *Model) handleOperationEvent(msg opEventMsg) (tea.Model, tea.Cmd) {
+	op := m.op
+	if op == nil {
+		return m, nil
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
-	m.modal = ""
-	if m.pendingOp == domain.OpRefresh {
-		m.status = "Ejecutando " + m.service.CommandLine(m.pending, m.pendingOp) + "…"
-	} else {
-		m.status = fmt.Sprintf("Ejecutando %s de %s…", m.service.Label(m.pending, m.pendingOp), m.pending.Name)
+	if !msg.ok {
+		op.finished = true
+		return m, nil
 	}
-	m.statusTone = toneInfo
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return operationDoneMsg{err: err} })
+	event := msg.event
+	switch event.Kind {
+	case domain.EventLine:
+		op.appendLine(event.Text)
+	case domain.EventPhase:
+		op.phase = event.Text
+	case domain.EventProgress:
+		if event.Determined {
+			op.progress = event.Progress
+			op.determined = true
+		}
+	case domain.EventFinished:
+		op.finished = true
+		op.exitCode = event.ExitCode
+		op.err = event.Err
+		op.elapsed = time.Since(op.started)
+		if op.proc != nil {
+			_ = op.proc.Close()
+		}
+		m.status = "Operación terminada; actualizando catálogo…"
+		m.statusTone = toneSuccess
+		if event.Err != nil || event.ExitCode != 0 {
+			m.statusTone = toneError
+		}
+		m.loading = true
+		return m, tea.Batch(m.loadCatalog(), tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg { return spinnerMsg{} }))
+	}
+	if op.proc != nil {
+		return m, waitEvent(op.proc)
+	}
+	return m, nil
 }

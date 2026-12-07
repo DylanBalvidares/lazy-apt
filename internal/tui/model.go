@@ -77,6 +77,7 @@ type Model struct {
 	modalScroll int
 	status      string
 	statusTone  statusTone
+	op          *operationState
 
 	pending       domain.Package
 	pendingOp     domain.Operation
@@ -105,7 +106,6 @@ type preparedMsg struct {
 	err  error
 }
 
-type operationDoneMsg struct{ err error }
 type spinnerMsg struct{}
 
 func NewModel(packages *service.Service) Model {

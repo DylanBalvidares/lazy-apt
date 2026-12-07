@@ -21,6 +21,9 @@ func (m Model) View() string {
 	if m.width <= 0 || m.height <= 0 {
 		return "lazy-apt · iniciando…"
 	}
+	if m.op != nil {
+		return m.operationView()
+	}
 	if m.height < 15 {
 		return m.compactView()
 	}
