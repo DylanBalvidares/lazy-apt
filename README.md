@@ -28,7 +28,9 @@ go build -o lazy-apt ./cmd/lazy-apt
 
 ## Uso
 
-La vista principal muestra el catálogo paginado a la izquierda y el detalle del paquete seleccionado a la derecha. La cabecera resume total, instalados y actualizables. Cada fila indica el gestor de origen, el estado y la versión, con el salto a la candidata cuando hay actualización.
+La vista principal muestra el catálogo paginado a la izquierda y el detalle del paquete seleccionado a la derecha. La cabecera resume total y actualizables, sin repetir que todo está instalado. Bajo ella, la rail de gestores muestra el contador y el estado real de APT, Snap y Flatpak (`●` disponible, `⚠` con avisos, `×` no disponible); si no hay ancho o altura suficiente, la disponibilidad se pliega en la cabecera y en el pie.
+
+Cada fila identifica el gestor en una columna fija con su color propio, el glifo de estado a la izquierda y la versión a la derecha, con el salto a la candidata cuando hay actualización.
 
 El catálogo se carga en segundo plano y agrega APT, Snap y Flatpak. Si un gestor falla al listar, se muestra un aviso y el resto sigue disponible.
 
@@ -41,7 +43,7 @@ El catálogo se carga en segundo plano y agrega APT, Snap y Flatpak. Si un gesto
 | `f` | Abrir filtros (borrador; `Enter` aplica) |
 | `Tab` | Alternar foco entre lista y detalle |
 | `↑` / `↓` o `k` / `j` | Navegar por la lista o desplazar el detalle |
-| `PgUp` / `PgDn` | Cambiar de página en la lista o desplazar el detalle |
+| `PgUp` / `PgDn` | Cambiar de página en la lista o desplazar el detalle, según el foco |
 | `Home` / `End` | Ir al inicio o al final del panel enfocado |
 | `u` | Actualizar el paquete |
 | `d` | Eliminar |
@@ -50,9 +52,9 @@ El catálogo se carga en segundo plano y agrega APT, Snap y Flatpak. Si un gesto
 | `?` / `h` | Mostrar ayuda |
 | `q` / `Ctrl+C` | Salir |
 
-En los filtros, `Tab` cambia de categoría, las flechas mueven la selección, `Enter` aplica y `Esc` descarta; `c` limpia todos los filtros. Las categorías son gestor, estado y los metadatos propios de cada gestor: sección y prioridad en APT; canal, revisión y editor en Snap; remoto, rama y runtime en Flatpak. Los gestores no disponibles aparecen deshabilitados.
+En los filtros, `Tab` cambia de categoría, las flechas mueven la selección, `Enter` aplica y `Esc` descarta; `c` limpia todos los filtros. La tira superior muestra las categorías visibles (gestor, estado y los metadatos propios de cada gestor: sección y prioridad en APT; canal, revisión y editor en Snap; remoto, rama y runtime en Flatpak). El valor activo se marca con `✓` y los gestores no disponibles aparecen deshabilitados con el motivo.
 
-La lista se pagina con un tamaño fijo y muestra `Página 1/12 · 113 paquetes`. La búsqueda y los filtros reinician la página.
+La lista se pagina con un tamaño fijo y muestra `Página 1/12 · 1–25 de 113`. La búsqueda y los filtros reinician la página. Los estados vacíos distinguen un catálogo sin paquetes de unos filtros que ocultan todo.
 
 ### Operaciones
 
@@ -69,7 +71,7 @@ Antes de ejecutar, la TUI comprueba que el gestor no tenga otra operación en cu
 
 ### Ventana de operación
 
-Las operaciones no suspenden la TUI. Se ejecutan en una vista dedicada que muestra gestor, paquete, operación, comando exacto, fase actual, barra de progreso determinada o indeterminada, log desplazable, duración y resultado con código de salida.
+Las operaciones no suspenden la TUI. Se ejecutan en una vista dedicada con cuatro zonas: comando completo (con wrap, nunca truncado), fase y barra de progreso determinada de 32 celdas o indeterminada, log con gutter `│` y cabecera `Salida · siguiendo`/`Salida · en pausa`, y un banner final de resultado (`✓ Completado · código 0 · duración` o `✗ Falló · código N · duración`).
 
 El proceso corre sobre un PTY, de modo que `sudo` puede pedir contraseña y APT puede abrir preguntas interactivas. Las teclas se envían al proceso; `PgUp`/`PgDn` y las flechas desplazan el log. `Ctrl+C` solo cancela antes de que el gestor empiece a modificar paquetes. El log se limita en memoria.
 
