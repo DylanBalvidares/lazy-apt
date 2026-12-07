@@ -14,6 +14,17 @@ type Runner interface {
 	Run(context.Context, string, ...string) ([]byte, error)
 }
 
+// OSRunner executes real system commands with a stable C locale.
+type OSRunner struct{}
+
+func NewOSRunner() OSRunner { return OSRunner{} }
+
+func (OSRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	return cmd.CombinedOutput()
+}
+
 // Elevate prefixes argv with sudo when the current process is not root.
 func Elevate(program string, args ...string) []string {
 	if os.Geteuid() == 0 {
